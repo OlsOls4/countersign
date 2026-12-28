@@ -4,6 +4,12 @@
 
 Built for **Stellar Hacks: Full Orbit** on **Stellar Testnet (Protocol 30)**.
 
+## Links
+
+- **Repository:** [https://github.com/OlsOls4/countersign](https://github.com/OlsOls4/countersign)
+- **Live Demo (GitHub Pages, no wallet needed):** [https://olsols4.github.io/countersign/](https://olsols4.github.io/countersign/)
+- **Demo Video (GitHub Release, 78 seconds, narrated):** [https://github.com/OlsOls4/countersign/releases/download/v1.0.0/countersign-demo.mp4](https://github.com/OlsOls4/countersign/releases/download/v1.0.0/countersign-demo.mp4)
+
 ## What CounterSign Solves
 
 DAOs and crypto-native finance teams regularly delegate recurring supplier payouts to bookkeepers or AI payment agents. Static address allowlists cannot stop intercepted invoice emails that inflate amounts, duplicate invoice submissions, or runaway payment agents that pay above an approved Purchase Order.

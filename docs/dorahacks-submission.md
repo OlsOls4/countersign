@@ -18,15 +18,23 @@ Stellar, Soroban, Post-Quantum, Treasury, Payments
 
 Olly McBride, solo builder based in Bristol, United Kingdom. GitHub: [OlsOls4](https://github.com/OlsOls4).
 
+### Links
+
+- Repository URL: [https://github.com/OlsOls4/countersign](https://github.com/OlsOls4/countersign)
+- Live Demo URL (GitHub Pages): [https://olsols4.github.io/countersign/](https://olsols4.github.io/countersign/)
+- Demo Video URL (GitHub Release): [https://github.com/OlsOls4/countersign/releases/download/v1.0.0/countersign-demo.mp4](https://github.com/OlsOls4/countersign/releases/download/v1.0.0/countersign-demo.mp4)
+
 ### Visual assets
 
 - Logo: `docs/assets/logo.png` (512 x 512)
 - Cover: `docs/assets/cover.png` (1200 x 630)
-- Demo video: `demo-artifacts/countersign-demo.mp4` (78 seconds, narrated, local file)
+- Demo video: [https://github.com/OlsOls4/countersign/releases/download/v1.0.0/countersign-demo.mp4](https://github.com/OlsOls4/countersign/releases/download/v1.0.0/countersign-demo.mp4) (78 seconds, narrated)
 
 ---
 
 ## Full Markdown Description
+
+**Links:** [Repository](https://github.com/OlsOls4/countersign) | [Live demo on GitHub Pages (no wallet needed)](https://olsols4.github.io/countersign/) | [Demo video (78 seconds, narrated)](https://github.com/OlsOls4/countersign/releases/download/v1.0.0/countersign-demo.mp4)
 
 **CounterSign is a two-sided post-quantum invoice treasury on Stellar Protocol 30.** Every supplier payment requires both the buyer's on-chain purchase order approval and the supplier's ML-DSA-44 signature. Finance teams can delegate payouts to bookkeepers or AI payment agents without giving them the ability to redirect funds or exceed approved amounts.
 
