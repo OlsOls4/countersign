@@ -6,6 +6,8 @@ export const TESTNET_FRIENDBOT_URL = "https://friendbot.stellar.org";
 export const TESTNET_NETWORK_PASSPHRASE = Networks.TESTNET;
 export const STELLAR_EXPERT_TESTNET = "https://stellar.expert/explorer/testnet";
 
+export const RPC_TIMEOUT_MS = 15_000;
+
 export const PAYLOAD_VERSION = 1;
 export const INVOICE_CONTEXT = "countersign/invoice/v1";
 export const ROTATION_CONTEXT = "countersign/rotation/v1";
@@ -33,6 +35,9 @@ export const CONTRACT_ERRORS: Record<number, string> = {
   13: "RotationAlreadyPending",
   14: "NoPendingRotation",
   15: "CooldownActive",
+  16: "ApprovalRequired",
+  17: "ApprovalExpired",
+  18: "ExceedsApprovedCap",
 };
 
 export function stellarExpertTxUrl(hash: string): string {

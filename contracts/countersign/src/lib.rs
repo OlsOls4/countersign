@@ -39,6 +39,9 @@ pub enum Error {
     RotationAlreadyPending = 13,
     NoPendingRotation = 14,
     CooldownActive = 15,
+    ApprovalRequired = 16,
+    ApprovalExpired = 17,
+    ExceedsApprovedCap = 18,
 }
 
 #[contracttype]
@@ -50,6 +53,7 @@ pub enum DataKey {
     SupplierIds,
     PendingRotation(Symbol),
     PaidInvoice(Symbol, String),
+    InvoiceApproval(Symbol, String),
 }
 
 #[contracttype]
@@ -71,6 +75,14 @@ pub struct Supplier {
     pub rotation_nonce: u64,
     pub active: bool,
     pub registered_at: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceApproval {
+    pub max_amount: i128,
+    pub expiry: u64,
+    pub active: bool,
 }
 
 #[contracttype]
@@ -164,6 +176,24 @@ pub struct BookkeeperUpdated {
     #[topic]
     pub bookkeeper: Address,
     pub enabled: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceApproved {
+    #[topic]
+    pub supplier_id: Symbol,
+    pub invoice_id: String,
+    pub max_amount: i128,
+    pub expiry: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalRevoked {
+    #[topic]
+    pub supplier_id: Symbol,
+    pub invoice_id: String,
 }
 
 #[contractevent]
@@ -266,8 +296,8 @@ impl CounterSignContract {
         extend_instance(&env);
     }
 
-    /// Enable or disable a delegated bookkeeper who can settle supplier-signed invoices
-    /// via `pay` but cannot register suppliers, change roles, cancel rotations, or withdraw.
+    /// Enable or disable a delegated bookkeeper who can settle two-sided approved invoices
+    /// via `pay` but cannot approve PO caps, register suppliers, change roles, cancel rotations, or withdraw.
     pub fn set_bookkeeper(env: Env, bookkeeper: Address, enabled: bool) {
         let config = read_config(&env);
         config.admin.require_auth();
@@ -373,6 +403,79 @@ impl CounterSignContract {
         Ok(())
     }
 
+    /// Record a buyer-side Purchase Order (PO) approval cap for a specific (supplier_id, invoice_id).
+    /// Admin only. Required alongside the supplier's ML-DSA-44 signature before `pay` can move funds.
+    pub fn approve_invoice(
+        env: Env,
+        supplier_id: Symbol,
+        invoice_id: String,
+        max_amount: i128,
+        expiry: u64,
+    ) -> Result<(), Error> {
+        let config = read_config(&env);
+        config.admin.require_auth();
+        extend_instance(&env);
+
+        if max_amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+
+        let sup_key = DataKey::Supplier(supplier_id.clone());
+        if !env.storage().persistent().has(&sup_key) {
+            return Err(Error::SupplierNotFound);
+        }
+
+        let paid_key = DataKey::PaidInvoice(supplier_id.clone(), invoice_id.clone());
+        if env.storage().persistent().has(&paid_key) {
+            return Err(Error::InvoiceAlreadyPaid);
+        }
+
+        let approval = InvoiceApproval {
+            max_amount,
+            expiry,
+            active: true,
+        };
+        let app_key = DataKey::InvoiceApproval(supplier_id.clone(), invoice_id.clone());
+        env.storage().persistent().set(&app_key, &approval);
+        extend_persistent(&env, &app_key);
+        extend_persistent(&env, &sup_key);
+
+        InvoiceApproved {
+            supplier_id,
+            invoice_id,
+            max_amount,
+            expiry,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Revoke an active buyer-side Purchase Order approval before settlement (admin only).
+    pub fn revoke_approval(
+        env: Env,
+        supplier_id: Symbol,
+        invoice_id: String,
+    ) -> Result<(), Error> {
+        let config = read_config(&env);
+        config.admin.require_auth();
+        extend_instance(&env);
+
+        let app_key = DataKey::InvoiceApproval(supplier_id.clone(), invoice_id.clone());
+        if !env.storage().persistent().has(&app_key) {
+            return Err(Error::ApprovalRequired);
+        }
+        env.storage().persistent().remove(&app_key);
+
+        ApprovalRevoked {
+            supplier_id,
+            invoice_id,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
     /// Return the canonical XDR bytes that a supplier must sign with ML-DSA-44
     /// under context `b"countersign/invoice/v1"` to authorize an invoice payment.
     pub fn signing_payload(env: Env, invoice: Invoice) -> Bytes {
@@ -410,7 +513,8 @@ impl CounterSignContract {
         canonical.to_xdr(&env)
     }
 
-    /// Settle a supplier-signed invoice. Callable by the treasury admin or an enabled bookkeeper.
+    /// Settle a two-sided approved invoice (buyer on-chain PO cap + supplier ML-DSA-44 signature).
+    /// Callable by the treasury admin or an enabled bookkeeper.
     /// Panics with `Error(Crypto, InvalidInput)` if the ML-DSA-44 signature is invalid or any
     /// signed invoice field was tampered with.
     pub fn pay(
@@ -447,7 +551,8 @@ impl CounterSignContract {
             return Err(Error::TokenMismatch);
         }
 
-        if env.ledger().timestamp() > invoice.expiry {
+        let now = env.ledger().timestamp();
+        if now > invoice.expiry {
             return Err(Error::InvoiceExpired);
         }
 
@@ -463,6 +568,25 @@ impl CounterSignContract {
         env.crypto()
             .ml_dsa_44_verify(&supplier.pk, &payload, &sig, &ctx);
 
+        // Enforce buyer-side on-chain Purchase Order approval cap.
+        let app_key =
+            DataKey::InvoiceApproval(invoice.supplier_id.clone(), invoice.invoice_id.clone());
+        let approval: InvoiceApproval = env
+            .storage()
+            .persistent()
+            .get(&app_key)
+            .ok_or(Error::ApprovalRequired)?;
+
+        if !approval.active {
+            return Err(Error::ApprovalRequired);
+        }
+        if now > approval.expiry {
+            return Err(Error::ApprovalExpired);
+        }
+        if invoice.amount > approval.max_amount {
+            return Err(Error::ExceedsApprovedCap);
+        }
+
         // Enforce registered payout address and reconciliation muxed_id.
         if invoice.recipient != supplier.payout {
             return Err(Error::RecipientMismatch);
@@ -471,9 +595,9 @@ impl CounterSignContract {
             return Err(Error::MuxedIdMismatch);
         }
 
-        // Mark invoice paid before transfer (checks-effects-interactions).
-        let paid_at = env.ledger().timestamp();
-        env.storage().persistent().set(&paid_key, &paid_at);
+        // Mark invoice paid and consume buyer approval before transfer (checks-effects-interactions).
+        env.storage().persistent().set(&paid_key, &now);
+        env.storage().persistent().remove(&app_key);
         extend_persistent(&env, &paid_key);
         extend_persistent(&env, &sup_key);
 
@@ -709,6 +833,16 @@ impl CounterSignContract {
             }
         }
         out
+    }
+
+    pub fn get_approval(
+        env: Env,
+        supplier_id: Symbol,
+        invoice_id: String,
+    ) -> Option<InvoiceApproval> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::InvoiceApproval(supplier_id, invoice_id))
     }
 
     pub fn get_pending_rotation(env: Env, supplier_id: Symbol) -> Option<PendingRotation> {

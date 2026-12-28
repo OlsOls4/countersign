@@ -89,6 +89,10 @@ fn make_inv1(f: &Fixture) -> Invoice {
     }
 }
 
+fn approve_inv(client: &CounterSignContractClient, inv: &Invoice, max_amount: i128, expiry: u64) {
+    client.approve_invoice(&inv.supplier_id, &inv.invoice_id, &max_amount, &expiry);
+}
+
 #[test]
 fn test_happy_path_pay_by_admin() {
     let f = setup();
@@ -97,11 +101,14 @@ fn test_happy_path_pay_by_admin() {
 
     let inv = make_inv1(&f);
     let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_010_000);
 
     assert!(!client.is_invoice_paid(&inv.supplier_id, &inv.invoice_id));
+    assert!(client.get_approval(&inv.supplier_id, &inv.invoice_id).is_some());
     client.pay(&f.admin, &inv, &sig);
 
     assert!(client.is_invoice_paid(&inv.supplier_id, &inv.invoice_id));
+    assert!(client.get_approval(&inv.supplier_id, &inv.invoice_id).is_none());
     assert_eq!(token.balance(&f.supplier1), 2_500_0000000);
     assert_eq!(client.treasury_balance(), 47_500_0000000);
 }
@@ -122,6 +129,7 @@ fn test_happy_path_pay_by_bookkeeper() {
         expiry: 1_700_010_000,
     };
     let sig = BytesN::from_array(&f.env, &tv::SIG_INV2);
+    approve_inv(&client, &inv, 1_500_0000000, 1_700_010_000);
 
     assert!(client.is_bookkeeper(&f.bookkeeper));
     client.pay(&f.bookkeeper, &inv, &sig);
@@ -132,12 +140,106 @@ fn test_happy_path_pay_by_bookkeeper() {
 }
 
 #[test]
+fn test_missing_buyer_approval_rejected() {
+    let f = setup();
+    let client = CounterSignContractClient::new(&f.env, &f.contract_id);
+
+    let inv = make_inv1(&f);
+    let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+
+    // Valid supplier ML-DSA-44 signature, but buyer never approved this invoice
+    let res = client.try_pay(&f.bookkeeper, &inv, &sig);
+    assert_eq!(res, Err(Ok(Error::ApprovalRequired)));
+    assert!(!client.is_invoice_paid(&inv.supplier_id, &inv.invoice_id));
+}
+
+#[test]
+fn test_amount_exceeds_buyer_approval_cap_rejected() {
+    let f = setup();
+    let client = CounterSignContractClient::new(&f.env, &f.contract_id);
+
+    let inv = make_inv1(&f); // 2,500 CSUSD
+    let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+    // Buyer only approved up to 1,000 CSUSD
+    approve_inv(&client, &inv, 1_000_0000000, 1_700_010_000);
+
+    let res = client.try_pay(&f.bookkeeper, &inv, &sig);
+    assert_eq!(res, Err(Ok(Error::ExceedsApprovedCap)));
+    assert!(!client.is_invoice_paid(&inv.supplier_id, &inv.invoice_id));
+    assert!(client.get_approval(&inv.supplier_id, &inv.invoice_id).is_some());
+}
+
+#[test]
+fn test_expired_buyer_approval_rejected() {
+    let f = setup();
+    let client = CounterSignContractClient::new(&f.env, &f.contract_id);
+
+    let inv = make_inv1(&f);
+    let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_000_500);
+
+    // Advance ledger past buyer approval expiry while invoice itself is still valid
+    f.env.ledger().set_timestamp(1_700_000_501);
+    let res = client.try_pay(&f.bookkeeper, &inv, &sig);
+    assert_eq!(res, Err(Ok(Error::ApprovalExpired)));
+}
+
+#[test]
+fn test_revoked_buyer_approval_rejected() {
+    let f = setup();
+    let client = CounterSignContractClient::new(&f.env, &f.contract_id);
+
+    let inv = make_inv1(&f);
+    let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_010_000);
+    assert_eq!(
+        client.get_approval(&inv.supplier_id, &inv.invoice_id),
+        Some(InvoiceApproval {
+            max_amount: 2_500_0000000,
+            expiry: 1_700_010_000,
+            active: true,
+        })
+    );
+
+    client.revoke_approval(&inv.supplier_id, &inv.invoice_id);
+    assert!(client.get_approval(&inv.supplier_id, &inv.invoice_id).is_none());
+
+    let res = client.try_pay(&f.bookkeeper, &inv, &sig);
+    assert_eq!(res, Err(Ok(Error::ApprovalRequired)));
+}
+
+#[test]
+fn test_consumed_approval_cannot_be_reused() {
+    let f = setup();
+    let client = CounterSignContractClient::new(&f.env, &f.contract_id);
+
+    let inv = make_inv1(&f);
+    let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+    approve_inv(&client, &inv, 3_000_0000000, 1_700_010_000);
+
+    client.pay(&f.bookkeeper, &inv, &sig);
+    assert!(client.get_approval(&inv.supplier_id, &inv.invoice_id).is_none());
+
+    // Replaying payment fails with InvoiceAlreadyPaid
+    assert_eq!(
+        client.try_pay(&f.bookkeeper, &inv, &sig),
+        Err(Ok(Error::InvoiceAlreadyPaid))
+    );
+    // Attempting to re-approve an already paid invoice fails with InvoiceAlreadyPaid
+    assert_eq!(
+        client.try_approve_invoice(&inv.supplier_id, &inv.invoice_id, &3_000_0000000, &1_700_020_000),
+        Err(Ok(Error::InvoiceAlreadyPaid))
+    );
+}
+
+#[test]
 #[should_panic(expected = "Error(Crypto, InvalidInput)")]
 fn test_tampered_recipient_rejected() {
     let f = setup();
     let client = CounterSignContractClient::new(&f.env, &f.contract_id);
 
     let mut inv = make_inv1(&f);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_010_000);
     // Attacker swaps payout address to attacker address while reusing supplier signature
     inv.recipient = MuxedAddress::from(&f.attacker);
     let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
@@ -152,6 +254,7 @@ fn test_tampered_amount_rejected() {
     let client = CounterSignContractClient::new(&f.env, &f.contract_id);
 
     let mut inv = make_inv1(&f);
+    approve_inv(&client, &inv, 30_000_0000000, 1_700_010_000);
     // Attacker inflates invoice amount
     inv.amount = 25_000_0000000;
     let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
@@ -166,6 +269,7 @@ fn test_replayed_invoice_rejected() {
 
     let inv = make_inv1(&f);
     let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_010_000);
 
     client.pay(&f.admin, &inv, &sig);
     let replay = client.try_pay(&f.admin, &inv, &sig);
@@ -177,8 +281,9 @@ fn test_expired_invoice_rejected() {
     let f = setup();
     let client = CounterSignContractClient::new(&f.env, &f.contract_id);
 
-    f.env.ledger().set_timestamp(1_700_010_001);
     let inv = make_inv1(&f);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_020_000);
+    f.env.ledger().set_timestamp(1_700_010_001);
     let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
 
     let res = client.try_pay(&f.admin, &inv, &sig);
@@ -192,6 +297,7 @@ fn test_wrong_context_cross_action_rejected() {
     let client = CounterSignContractClient::new(&f.env, &f.contract_id);
 
     let inv = make_inv1(&f);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_010_000);
     // Signature was created over the exact invoice payload, but with ROTATION_CONTEXT!
     let wrong_ctx_sig = BytesN::from_array(&f.env, &tv::SIG_INV1_WRONG_CTX);
 
@@ -206,11 +312,11 @@ fn test_stranger_cannot_pay_and_bookkeeper_blocked_from_admin_actions() {
     // 1. Unauthorized stranger cannot call pay
     let inv = make_inv1(&f);
     let sig = BytesN::from_array(&f.env, &tv::SIG_INV1);
+    approve_inv(&client, &inv, 2_500_0000000, 1_700_010_000);
     let res = client.try_pay(&f.stranger, &inv, &sig);
     assert_eq!(res, Err(Ok(Error::Unauthorized)));
 
-    // 2. Bookkeeper auth alone CANNOT call register_supplier, withdraw, or cancel_rotation
-    // Clear mock_all_auths by setting explicit MockAuth for bookkeeper only!
+    // 2. Bookkeeper auth alone CANNOT call withdraw, register_supplier, or approve_invoice
     let bookkeeper_only_withdraw = client
         .mock_auths(&[MockAuth {
             address: &f.bookkeeper,
@@ -223,6 +329,30 @@ fn test_stranger_cannot_pay_and_bookkeeper_blocked_from_admin_actions() {
         }])
         .try_withdraw(&MuxedAddress::from(&f.bookkeeper), &1_000_0000000);
     assert!(bookkeeper_only_withdraw.is_err());
+
+    let bookkeeper_only_approve = client
+        .mock_auths(&[MockAuth {
+            address: &f.bookkeeper,
+            invoke: &MockAuthInvoke {
+                contract: &f.contract_id,
+                fn_name: "approve_invoice",
+                args: (
+                    Symbol::new(&f.env, "acme_uk"),
+                    String::from_str(&f.env, "INV-2026-999"),
+                    5_000_0000000i128,
+                    1_700_010_000u64,
+                )
+                    .into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_approve_invoice(
+            &Symbol::new(&f.env, "acme_uk"),
+            &String::from_str(&f.env, "INV-2026-999"),
+            &5_000_0000000,
+            &1_700_010_000,
+        );
+    assert!(bookkeeper_only_approve.is_err());
 
     let bookkeeper_only_register = client
         .mock_auths(&[MockAuth {
@@ -331,7 +461,7 @@ fn test_rotation_cooldown_cancel_and_finalize_lifecycle() {
     assert_eq!(updated.pk, BytesN::from_array(&f.env, &tv::PK2));
     assert_eq!(updated.rotation_nonce, 2);
 
-    // 7. New key (PK2) signs invoice to new payout (M2) -> succeeds!
+    // 7. New key (PK2) signs invoice to new payout (M2) with buyer approval -> succeeds!
     let inv3 = Invoice {
         supplier_id: sup_id.clone(),
         invoice_id: String::from_str(&f.env, "INV-2026-003"),
@@ -341,6 +471,7 @@ fn test_rotation_cooldown_cancel_and_finalize_lifecycle() {
         muxed_id: 2002,
         expiry: 1_700_020_000,
     };
+    approve_inv(&client, &inv3, 1_000_0000000, 1_700_020_000);
     client.pay(&f.bookkeeper, &inv3, &BytesN::from_array(&f.env, &tv::SIG_INV3_NEW_KEY));
     assert_eq!(token.balance(&f.supplier2), 900_0000000);
 }
@@ -374,6 +505,7 @@ fn test_old_key_rejected_after_rotation() {
         muxed_id: 2002,
         expiry: 1_700_020_000,
     };
+    approve_inv(&client, &inv4, 1_000_0000000, 1_700_020_000);
     client.pay(&f.admin, &inv4, &BytesN::from_array(&f.env, &tv::SIG_INV4_OLD_KEY));
 }
 

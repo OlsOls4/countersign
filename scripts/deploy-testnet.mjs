@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   Asset,
   Horizon,
   Keypair,
-  Networks,
   Operation,
   TransactionBuilder,
   nativeToScVal,
@@ -25,7 +24,38 @@ import {
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ENV_PATH = path.join(ROOT, ".env.local");
 const DEPLOYMENT_PATH = path.join(ROOT, "deployment.json");
-const WASM_PATH = path.join(ROOT, "contracts/countersign/target/wasm32v1-none/release/countersign.wasm");
+const WASM_PATH = path.join(
+  ROOT,
+  "contracts/countersign/target/wasm32v1-none/release/countersign.wasm"
+);
+
+function sanitizeSecrets(text) {
+  return String(text ?? "")
+    .replace(/--source-account\s+\S+/g, "--source-account [REDACTED]")
+    .replace(/S[A-Z2-7]{55}/g, "S[REDACTED]");
+}
+
+function runStellarCli(args, sourceSecret) {
+  const env = {
+    ...process.env,
+    PATH: `${process.env.HOME}/.cargo/bin:${process.env.PATH ?? ""}`,
+  };
+  if (sourceSecret) {
+    env.STELLAR_ACCOUNT = sourceSecret;
+  }
+  try {
+    return execFileSync("stellar", args, {
+      encoding: "utf8",
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch (err) {
+    const stderr = sanitizeSecrets(err?.stderr ?? "");
+    const stdout = sanitizeSecrets(err?.stdout ?? "");
+    const msg = sanitizeSecrets(err?.message ?? "stellar CLI failed");
+    throw new Error(`stellar ${args.slice(0, 3).join(" ")} failed: ${stderr || stdout || msg}`);
+  }
+}
 
 function loadEnv(filePath) {
   const map = {};
@@ -96,7 +126,7 @@ async function main() {
   const rpcServer = createTestnetServer();
   const csusdAsset = new Asset(CSUSD_ASSET_CODE, issuerKp.publicKey());
 
-  // 1. Create CSUSD trustlines for admin, supplier1, supplier2
+  // 1. Ensure CSUSD trustlines for admin, supplier1, supplier2
   await ensureTrustline(horizon, adminKp, csusdAsset);
   await ensureTrustline(horizon, supplier1Kp, csusdAsset);
   await ensureTrustline(horizon, supplier2Kp, csusdAsset);
@@ -104,24 +134,72 @@ async function main() {
   // 2. Mint 250,000 CSUSD (testnet demo stablecoin) to admin
   const mintTxHash = await issueCsusd(horizon, issuerKp, adminKp.publicKey(), "250000", csusdAsset);
 
-  // 3. Wrap CSUSD as a Stellar Asset Contract (SAC) on testnet
+  // 3. Ensure CSUSD is wrapped as a Stellar Asset Contract (SAC) on testnet
   const assetSpec = `${CSUSD_ASSET_CODE}:${issuerKp.publicKey()}`;
-  const sacOut = execSync(
-    `export PATH="$HOME/.cargo/bin:$PATH" && stellar contract asset deploy --asset "${assetSpec}" --source-account ${issuerKp.secret()} --network testnet`,
-    { encoding: "utf8", shell: "/bin/bash" }
-  ).trim();
-  const csusdTokenContractId = sacOut.split(/\s+/).pop();
-  console.log("CSUSD SAC deployed:", csusdTokenContractId);
+  let csusdTokenContractId;
+  try {
+    const sacOut = runStellarCli(
+      ["contract", "asset", "deploy", "--asset", assetSpec, "--network", "testnet"],
+      issuerKp.secret()
+    );
+    csusdTokenContractId = sacOut.split(/\s+/).pop();
+    console.log("CSUSD SAC deployed:", csusdTokenContractId);
+  } catch (err) {
+    // Already deployed for this issuer; resolve its deterministic SAC contract ID
+    const idOut = runStellarCli([
+      "contract",
+      "asset",
+      "id",
+      "--asset",
+      assetSpec,
+      "--network",
+      "testnet",
+    ]);
+    csusdTokenContractId = idOut.split(/\s+/).pop();
+    console.log("CSUSD SAC already deployed, reusing:", csusdTokenContractId);
+  }
 
-  // 4. Deploy CounterSign Soroban contract with constructor (admin, token)
-  const deployOut = execSync(
-    `export PATH="$HOME/.cargo/bin:$PATH" && stellar contract deploy --wasm "${WASM_PATH}" --source-account ${adminKp.secret()} --network testnet -- --admin ${adminKp.publicKey()} --token ${csusdTokenContractId}`,
-    { encoding: "utf8", shell: "/bin/bash" }
-  ).trim();
+  // 4. Deploy CounterSign v2 Soroban contract with constructor (admin, token)
+  const deployOut = runStellarCli(
+    [
+      "contract",
+      "deploy",
+      "--wasm",
+      WASM_PATH,
+      "--network",
+      "testnet",
+      "--",
+      "--admin",
+      adminKp.publicKey(),
+      "--token",
+      csusdTokenContractId,
+    ],
+    adminKp.secret()
+  );
   const countersignContractId = deployOut.split(/\s+/).pop();
-  console.log("CounterSign contract deployed:", countersignContractId);
+  console.log("CounterSign v2 contract deployed:", countersignContractId);
 
-  // 5. Enable delegated bookkeeper
+  // 5. Deploy a supplier Soroban receiving vault contract for live Protocol 30 W... muxed payouts
+  const vaultOut = runStellarCli(
+    [
+      "contract",
+      "deploy",
+      "--wasm",
+      WASM_PATH,
+      "--network",
+      "testnet",
+      "--",
+      "--admin",
+      supplier2Kp.publicKey(),
+      "--token",
+      csusdTokenContractId,
+    ],
+    adminKp.secret()
+  );
+  const supplierVaultContractId = vaultOut.split(/\s+/).pop();
+  console.log("Supplier Soroban vault contract deployed:", supplierVaultContractId);
+
+  // 6. Enable delegated bookkeeper
   const bkRes = await invokeContractCall(
     rpcServer,
     countersignContractId,
@@ -131,35 +209,43 @@ async function main() {
   );
   console.log("Bookkeeper enabled:", bkRes.hash);
 
-  // 6. Deposit 100,000 CSUSD into CounterSign treasury
+  // 7. Deposit 100,000 CSUSD into CounterSign v2 treasury
   const depRes = await invokeContractCall(
     rpcServer,
     countersignContractId,
     adminKp,
     "deposit",
-    [Address.fromString(adminKp.publicKey()).toScVal(), nativeToScVal(parseCsusd("100000"), { type: "i128" })]
+    [
+      Address.fromString(adminKp.publicKey()).toScVal(),
+      nativeToScVal(parseCsusd("100000"), { type: "i128" }),
+    ]
   );
   console.log("Treasury funded (100,000 CSUSD):", depRes.hash);
 
-  // 7. Extend contract instance TTL (~30 days)
-  try {
-    execSync(
-      `export PATH="$HOME/.cargo/bin:$PATH" && stellar contract extend --id ${countersignContractId} --source-account ${adminKp.secret()} --network testnet --ledgers-to-extend 518400`,
-      { encoding: "utf8", shell: "/bin/bash" }
-    );
-    console.log("Extended CounterSign contract TTL.");
-  } catch (e) {
-    console.warn("TTL extend note:", e.message.slice(0, 200));
+  // 8. Extend contract instance TTL (~30 days) for both CounterSign v2 and supplier vault
+  for (const cid of [countersignContractId, supplierVaultContractId]) {
+    try {
+      runStellarCli(
+        ["contract", "extend", "--id", cid, "--network", "testnet", "--ledgers-to-extend", "518400"],
+        adminKp.secret()
+      );
+      console.log("Extended TTL for contract:", cid);
+    } catch (e) {
+      console.warn("TTL extend note:", sanitizeSecrets(e.message).slice(0, 200));
+    }
   }
 
   const deployment = {
     network: "testnet",
     protocol: 30,
+    version: "v2",
     rpcUrl: "https://soroban-testnet.stellar.org",
     horizonUrl: TESTNET_HORIZON_URL,
     deployedAt: new Date().toISOString(),
     countersignContractId,
     countersignContractUrl: stellarExpertContractUrl(countersignContractId),
+    supplierVaultContractId,
+    supplierVaultContractUrl: stellarExpertContractUrl(supplierVaultContractId),
     csusdTokenContractId,
     csusdTokenContractUrl: stellarExpertContractUrl(csusdTokenContractId),
     csusdAssetCode: CSUSD_ASSET_CODE,
@@ -183,6 +269,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err);
+  console.error(sanitizeSecrets(err?.stack || err?.message || err));
   process.exit(1);
 });

@@ -1,245 +1,669 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bytesToHex, INVOICE_CONTEXT } from "@countersign/core";
+import { INVOICE_CONTEXT, parseCsusd } from "@countersign/core";
 import {
-  PRESETS, attackerAddress, checkPaid, dateTime, equalBytes, errorDetails, makeScenario,
-  signSupplier, simulateScenario, supplierFor,
-  type Fields, type LiveState, type Preset, type Scenario, type Verdict,
+  PRESETS,
+  attackerAddress,
+  checkPaid,
+  dateTime,
+  equalBytes,
+  errorDetails,
+  fieldsMatchSigned,
+  makeScenario,
+  money,
+  proofForPreset,
+  short,
+  signSupplier,
+  simulateScenario,
+  supplierFor,
+  type Fields,
+  type LiveState,
+  type Preset,
+  type Scenario,
+  type Signed,
+  type Verdict,
 } from "./chain";
-import { Hex, Icon, message } from "./ui";
+import { Ext, Hex, Icon, message } from "./ui";
 
-export function VerdictPanel({ verdict, busy, error, stale = false, title = "Live Protocol 30 Treasury Verdict", emptyText = "The first simulation starts automatically." }: {
-  verdict: Verdict | null; busy: boolean; error?: string | null; stale?: boolean; title?: string; emptyText?: string;
+export function VerdictPanel({
+  verdict,
+  fields,
+  signed,
+  preset,
+  busy,
+  error,
+  stale = false,
+  title = "Live Protocol 30 Treasury Verdict",
+  emptyText = "Starting live Stellar Testnet simulation...",
+}: {
+  verdict: Verdict | null;
+  fields?: Fields | null;
+  signed?: Signed | null;
+  preset?: Preset;
+  busy: boolean;
+  error?: string | null;
+  stale?: boolean;
+  title?: string;
+  emptyText?: string;
 }) {
   const r = verdict?.result;
-  const err = r && !r.ok ? errorDetails(r.error) : null;
+  const err =
+    r && !r.ok
+      ? errorDetails(r.error, {
+          fields: fields ?? undefined,
+          signed: signed ?? undefined,
+          approval: verdict?.approval,
+          method: verdict?.method,
+        })
+      : null;
   const changed = verdict ? !equalBytes(verdict.payload, verdict.signedPayload) : false;
-  return <section className="panel verdict-panel" aria-live="polite" aria-busy={busy}>
-    <div className="panel-head">
-      <div><span className="eyebrow">02 / Treasury response</span><h3>{title}</h3></div>
-      <span className="badge neutral">Soroban RPC</span>
-    </div>
-    <div className="panel-body">
-      {busy ? <div className="verdict loading"><span className="spinner"/><div><strong>Simulating on Stellar Testnet</strong><p>Fetching canonical XDR and running the deployed contract.</p></div></div>
-      : error ? <div className="verdict warning"><Icon name="x" size={24}/><div><strong>Unable to run simulation</strong><p>{error}</p></div></div>
-      : !verdict ? <div className="verdict loading"><div><strong>Waiting for live testnet</strong><p>{emptyText}</p></div></div>
-      : <div className={"verdict " + (r!.ok ? "pass" : "reject")}>
-        <span className="verdict-icon"><Icon name={r!.ok ? "check" : "x"} size={25}/></span>
-        <div>
-          <div className="verdict-title">{r!.ok ? "PASS" : "REJECTED"}</div>
-          <strong>{r!.ok ? "The treasury would accept this payment" : err!.name}</strong>
-          <p>{r!.ok ? "The registered supplier's signature matches every invoice field, and the contract checks passed." : err!.explanation}</p>
-        </div>
-      </div>}
+  const proof = preset ? proofForPreset(preset) : null;
 
-      {stale && !busy && <p className="notice">The displayed result is out of date. Run the simulation again.</p>}
+  // Compute side-by-side diff for tampered fields or PO cap exceeded
+  const recipientDiff =
+    fields && signed && fields.recipient !== signed.fields.recipient
+      ? { label: "Payout address", original: signed.fields.recipient, changed: fields.recipient }
+      : null;
+  const amountDiff =
+    fields && signed && fields.amount !== signed.fields.amount
+      ? { label: "Invoice amount", original: signed.fields.amount + " CSUSD", changed: fields.amount + " CSUSD" }
+      : null;
+  const capExceeded =
+    err?.name === "ExceedsApprovedCap" && verdict?.approval && fields
+      ? {
+          label: "Buyer PO cap vs. requested amount",
+          original: money(verdict.approval.max_amount) + " CSUSD (approved cap)",
+          changed: fields.amount + " CSUSD (requested)",
+        }
+      : null;
 
-      {verdict && !busy && !error && <>
-        {err && <div className="error-code"><span>Exact RPC error</span><code>{err.raw}</code></div>}
-        <div className="metrics">
-          <div><span>CPU instructions</span><strong>{r!.cpu !== undefined ? r!.cpu.toLocaleString("en-GB") : "Not reported"}</strong>
-            <small>{r!.cpu !== undefined ? (r!.cpu / 1_000_000).toFixed(2) + "% of 100M budget" : "RPC omits resources for failed calls"}</small>
-            {r!.cpu !== undefined && <div className="meter"><i style={{ width: Math.min(100, r!.cpu / 1_000_000) + "%" }}/></div>}
-          </div>
-          <div><span>Estimated fee</span><strong>{r!.fee !== undefined ? ((r!.fee + 100) / 1e7).toFixed(7) + " XLM" : "Not reported"}</strong>
-            <small>{r!.fee !== undefined ? "Resource fee + 100 stroop inclusion fee" : "No fee estimate returned"}</small>
-          </div>
-        </div>
-        <dl className="details">
-          <div><dt>Contract function</dt><dd><code>{verdict.method}</code></dd></div>
-          <div><dt>FIPS 204 context tag</dt><dd><code>{verdict.context}</code></dd></div>
-          <div><dt>Browser signature check</dt><dd>{verdict.localValid === null ? "Supplier not registered" : <span className={verdict.localValid ? "text-green" : "text-red"}>{verdict.localValid ? "Valid for registered supplier key" : "Invalid for registered supplier key"}</span>}</dd></div>
-          <div><dt>Payload vs. signed payload</dt><dd><span className={changed ? "text-red" : "text-green"}>{changed ? "Changed after signing" : "Identical"}</span></dd></div>
-          <div><dt>Simulation ledger</dt><dd>{r!.ledger.toLocaleString("en-GB")} <span className="muted">({r!.elapsedMs} ms)</span></dd></div>
-        </dl>
-        <Hex bytes={verdict.payload} label="Canonical on-chain XDR payload"/>
-        <details className="raw">
-          <summary>Signature and RPC details</summary>
-          <dl className="details compact">
-            <div><dt>Signature length</dt><dd>{verdict.signature.length.toLocaleString("en-GB")} bytes</dd></div>
-            <div><dt>Signature prefix</dt><dd><code>{bytesToHex(verdict.signature.slice(0, 24))}...</code></dd></div>
-            <div><dt>Context bytes</dt><dd><code>{bytesToHex(new TextEncoder().encode(verdict.context))}</code></dd></div>
-          </dl>
-          <pre>{JSON.stringify({ status: r!.ok ? "success" : "error", latestLedger: r!.ledger, ...(r!.error ? { error: r!.error } : { cpuInstructions: r!.cpu, minResourceFeeStroops: r!.fee }) }, null, 2)}</pre>
-        </details>
-      </>}
-      <div className="safe-note"><Icon name="lock" size={15}/><span>Read-only simulation. No wallet, no submitted transaction, and no funds moved.</span></div>
-    </div>
-  </section>;
-}
-
-export function Simulator({ live }: { live: LiveState }) {
-  const [supplierId, setSupplierId] = useState(() => live.suppliers.find(s => s.supplier_id === "acme_uk")?.supplier_id ?? live.suppliers[0]?.supplier_id ?? "");
-  const [preset, setPreset] = useState<Preset>("genuine");
-  const [scenario, setScenario] = useState<Scenario | null>(null);
-  const [verdict, setVerdict] = useState<Verdict | null>(null);
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [paid, setPaid] = useState<{ key: string; value: boolean | null } | null>(null);
-  const seq = useRef(0);
-  const timer = useRef<number | undefined>(undefined);
-  const liveRef = useRef(live);
-  liveRef.current = live;
-
-  const invalidate = () => {
-    seq.current += 1;
-    window.clearTimeout(timer.current);
-    return seq.current;
-  };
-
-  const run = useCallback(async (sc: Scenario, id: number) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const v = await simulateScenario(sc, liveRef.current);
-      if (id === seq.current) setVerdict(v);
-    } catch (e) {
-      if (id === seq.current) { setError(message(e)); setVerdict(null); }
-    } finally {
-      if (id === seq.current) setBusy(false);
-    }
-  }, []);
-
-  const choose = useCallback(async (p: Preset, sid: string) => {
-    const id = invalidate();
-    setPreset(p);
-    setBusy(true);
-    setError(null);
-    setVerdict(null);
-    try {
-      const sc = await makeScenario(p, liveRef.current, sid);
-      if (id !== seq.current) return;
-      setScenario(sc);
-      setSupplierId(sc.fields.supplierId);
-      await run(sc, id);
-    } catch (e) {
-      if (id === seq.current) {
-        setError(message(e));
-        setScenario(null);
-        setBusy(false);
+  // Two-sided approval status badges
+  const isRotation = verdict?.method === "propose_rotation";
+  let buyerStatus: { ok: boolean; text: string } = { ok: false, text: "Not checked" };
+  if (verdict && !isRotation) {
+    if (verdict.alreadyPaid) {
+      buyerStatus = { ok: false, text: "Already paid & consumed" };
+    } else if (!verdict.approval || !verdict.approval.active) {
+      buyerStatus = { ok: false, text: "No active PO approval" };
+    } else {
+      let reqStroops = 0n;
+      try {
+        reqStroops = fields ? parseCsusd(fields.amount) : 0n;
+      } catch {
+        reqStroops = 0n;
+      }
+      if (reqStroops > verdict.approval.max_amount) {
+        buyerStatus = {
+          ok: false,
+          text: `Exceeded (${fields?.amount} > ${money(verdict.approval.max_amount)} cap)`,
+        };
+      } else {
+        buyerStatus = {
+          ok: true,
+          text: `Approved up to ${money(verdict.approval.max_amount)} CSUSD`,
+        };
       }
     }
-  }, [run]);
-
-  useEffect(() => {
-    void choose("genuine", supplierId);
-    return () => { seq.current += 1; window.clearTimeout(timer.current); };
-    // Run once when the live dashboard first becomes available.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [choose]);
-
-  const invoiceKey = scenario && scenario.preset !== "rotation" ? scenario.fields.supplierId + "/" + scenario.fields.invoiceId : "";
-  useEffect(() => {
-    if (!scenario || scenario.preset === "rotation" || !scenario.fields.invoiceId) { setPaid(null); return; }
-    let cancelled = false;
-    const f = scenario.fields;
-    const key = f.supplierId + "/" + f.invoiceId;
-    const t = window.setTimeout(() => {
-      checkPaid(f.supplierId, f.invoiceId).then(value => {
-        if (!cancelled) setPaid({ key, value });
-      }).catch(() => { if (!cancelled) setPaid({ key, value: null }); });
-    }, 300);
-    return () => { cancelled = true; window.clearTimeout(t); };
-  }, [invoiceKey, live.updatedAt]);
-
-  function update(next: Scenario) {
-    const id = invalidate();
-    setScenario(next);
-    setBusy(true);
-    setError(null);
-    timer.current = window.setTimeout(() => { void run(next, id); }, 800);
+  } else if (isRotation) {
+    buyerStatus = { ok: true, text: "Cooling-off guard active" };
   }
 
-  function edit(key: keyof Fields, value: string) {
-    if (scenario) update({ ...scenario, fields: { ...scenario.fields, [key]: value } });
+  const supplierStatus: { ok: boolean; text: string } =
+    verdict?.localValid === true
+      ? { ok: true, text: "Verified (FIPS 204 ML-DSA-44)" }
+      : { ok: false, text: "Rejected (tampered or wrong key)" };
+
+  return (
+    <section id="verdict-card" className="panel verdict-panel" aria-live="polite" aria-busy={busy}>
+      <div className="panel-head">
+        <div>
+          <span className="eyebrow">02 / Treasury response</span>
+          <h3>{title}</h3>
+        </div>
+        <span className="badge neutral">Live Soroban RPC</span>
+      </div>
+      <div className="panel-body">
+        {busy ? (
+          <div className="verdict loading">
+            <span className="spinner" />
+            <div>
+              <strong>Simulating on Stellar Testnet</strong>
+              <p>Running Protocol 30 ML-DSA-44 and buyer PO cap checks on the deployed contract.</p>
+            </div>
+          </div>
+        ) : error ? (
+          <div className="verdict warning">
+            <Icon name="x" size={24} />
+            <div>
+              <strong>Unable to run simulation</strong>
+              <p>{error}</p>
+            </div>
+          </div>
+        ) : !verdict ? (
+          <div className="verdict loading">
+            <div>
+              <strong>Waiting for live testnet</strong>
+              <p>{emptyText}</p>
+            </div>
+          </div>
+        ) : (
+          <div className={"verdict " + (r!.ok ? "pass" : "reject")}>
+            <span className="verdict-icon">
+              <Icon name={r!.ok ? "check" : "x"} size={24} />
+            </span>
+            <div>
+              <div className="verdict-title">{r!.ok ? "PASS" : "REJECTED"}</div>
+              <strong>
+                {r!.ok
+                  ? "Payment approved. Both your on-chain PO cap and your supplier's post-quantum signature passed."
+                  : err!.headline}
+              </strong>
+              <p>{r!.ok ? "Funds would transfer to the supplier's registered payout account with zero manual overrides." : err!.explanation}</p>
+            </div>
+          </div>
+        )}
+
+        {stale && !busy && <p className="notice">Fields changed since the last check. Click Simulate on Testnet to refresh.</p>}
+
+        {verdict && !busy && !error && (
+          <>
+            <div className="two-sided-box" aria-label="Two-sided verification checks">
+              <div className={"check-card " + (buyerStatus.ok ? "pass" : "fail")}>
+                <span className="check-label">1. Buyer PO Cap (On-Chain)</span>
+                <strong>
+                  <Icon name={buyerStatus.ok ? "check" : "x"} size={14} />
+                  {buyerStatus.text}
+                </strong>
+              </div>
+              <div className={"check-card " + (supplierStatus.ok ? "pass" : "fail")}>
+                <span className="check-label">2. Supplier ML-DSA-44 Signature (Protocol 30)</span>
+                <strong>
+                  <Icon name={supplierStatus.ok ? "check" : "x"} size={14} />
+                  {supplierStatus.text}
+                </strong>
+              </div>
+            </div>
+
+            {(recipientDiff || amountDiff || capExceeded) && (
+              <div className="diff-box" aria-label="Original vs changed values">
+                {[recipientDiff, amountDiff, capExceeded]
+                  .filter((x): x is { label: string; original: string; changed: string } => Boolean(x))
+                  .map((d) => (
+                    <div key={d.label} className="diff-row">
+                      <span className="diff-title">{d.label}</span>
+                      <div className="diff-cols">
+                        <div className="diff-orig">
+                          <small>Original signed / approved</small>
+                          <code>{d.original.length > 30 ? short(d.original, 10, 8) : d.original}</code>
+                        </div>
+                        <div className="diff-changed">
+                          <small>Submitted value</small>
+                          <code>{d.changed.length > 30 ? short(d.changed, 10, 8) : d.changed}</code>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {proof && (
+              <div className="inline-proof">
+                <div>
+                  <span className="inline-proof-label">{proof.label}</span>
+                  <Ext href={proof.url} className="mono">
+                    Stellar Expert tx {short(proof.hash, 10, 6)}
+                  </Ext>
+                </div>
+                {proof.cpu && (
+                  <div className="inline-proof-metrics">
+                    <span>
+                      <strong>{(proof.cpu / 1_000_000).toFixed(2)}M</strong> CPU ({(proof.cpu / 1_000_000).toFixed(1)}% budget)
+                    </span>
+                    {proof.feeXlm && (
+                      <span>
+                        <strong>{proof.feeXlm} XLM</strong> measured fee
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <details className="disclosure">
+              <summary>Technical details (RPC error, CPU/fee, XDR &amp; signature bytes)</summary>
+              {err && (
+                <div className="error-code">
+                  <span>Exact Soroban RPC error</span>
+                  <code>{err.raw}</code>
+                </div>
+              )}
+              <div className="metrics">
+                <div>
+                  <span>Simulated CPU instructions</span>
+                  <strong>{r!.cpu !== undefined ? r!.cpu.toLocaleString("en-GB") : "Omitted on failed call"}</strong>
+                  <small>
+                    {r!.cpu !== undefined
+                      ? (r!.cpu / 1_000_000).toFixed(2) + "% of 100M Soroban budget"
+                      : "Soroban RPC omits resource metering on reverted simulations"}
+                  </small>
+                  {r!.cpu !== undefined && (
+                    <div className="meter">
+                      <i style={{ width: Math.min(100, r!.cpu / 1_000_000) + "%" }} />
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <span>Estimated network fee</span>
+                  <strong>{r!.fee !== undefined ? ((r!.fee + 100) / 1e7).toFixed(7) + " XLM" : "Omitted on failed call"}</strong>
+                  <small>{r!.fee !== undefined ? "Resource fee + 100 stroop inclusion fee" : "See measured testnet proof above"}</small>
+                </div>
+              </div>
+              <dl className="details">
+                <div>
+                  <dt>Contract function</dt>
+                  <dd>
+                    <code>{verdict.method}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>FIPS 204 context tag</dt>
+                  <dd>
+                    <code>{verdict.context}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Payload vs. signed payload</dt>
+                  <dd>
+                    <span className={changed ? "text-red" : "text-green"}>
+                      {changed ? "Changed after signing" : "Identical"}
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Canonical XDR payload ({verdict.payload.length} bytes)</dt>
+                  <dd>
+                    <Hex bytes={verdict.payload} label="Canonical payload hex" />
+                  </dd>
+                </div>
+                <div>
+                  <dt>ML-DSA-44 signature ({verdict.signature.length} bytes)</dt>
+                  <dd>
+                    <Hex bytes={verdict.signature} label="Signature hex" />
+                  </dd>
+                </div>
+              </dl>
+            </details>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function Simulator({ live, onBusy }: { live: LiveState | null; onBusy?: () => void }) {
+  const [preset, setPreset] = useState<Preset>("recipient");
+  const [scenario, setScenario] = useState<Scenario | null>(null);
+  const [fields, setFields] = useState<Fields | null>(null);
+  const [verdict, setVerdict] = useState<Verdict | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
+  const [lookup, setLookup] = useState<{ id: string; sup: string; busy: boolean; paid: boolean | null; err: string | null }>({
+    id: "",
+    sup: "",
+    busy: false,
+    paid: null,
+    err: null,
+  });
+  const started = useRef(false);
+  const req = useRef(0);
+
+  const runPreset = useCallback(
+    async (p: Preset, supplierId?: string, state = live) => {
+      if (!state?.suppliers.length) return;
+      const id = ++req.current;
+      const sup = supplierId ?? fields?.supplierId ?? state.suppliers[0].supplier_id;
+      setPreset(p);
+      setBusy(true);
+      setErr(null);
+      setStale(false);
+      try {
+        const sc = await makeScenario(p, state, sup);
+        if (id !== req.current) return;
+        setScenario(sc);
+        setFields(sc.fields);
+        const v = await simulateScenario(sc.fields, sc.signed, state);
+        if (id !== req.current) return;
+        setVerdict(v);
+        onBusy?.();
+      } catch (e) {
+        if (id === req.current) setErr(message(e));
+      } finally {
+        if (id === req.current) setBusy(false);
+      }
+    },
+    [fields?.supplierId, live, onBusy],
+  );
+
+  useEffect(() => {
+    if (!live || started.current || !live.suppliers.length) return;
+    started.current = true;
+    const paid = live.invoices[0];
+    setLookup((l) => ({
+      ...l,
+      sup: paid?.supplierId ?? live.suppliers[0].supplier_id,
+      id: paid?.invoiceId ?? "",
+    }));
+    // Default to Phishing Attack: Swapped Payout Address so judges see a live refusal in 3 seconds
+    void runPreset("recipient", live.suppliers[0].supplier_id, live);
+  }, [live, runPreset]);
+
+  async function runCurrent(nextFields = fields, nextSigned = scenario?.signed) {
+    if (!live || !nextFields || !nextSigned) return;
+    const id = ++req.current;
+    setBusy(true);
+    setErr(null);
+    setStale(false);
+    try {
+      const v = await simulateScenario(nextFields, nextSigned, live);
+      if (id === req.current) setVerdict(v);
+    } catch (e) {
+      if (id === req.current) setErr(message(e));
+    } finally {
+      if (id === req.current) setBusy(false);
+    }
   }
 
   async function resign() {
-    if (!scenario) return;
-    const id = invalidate();
+    if (!live || !fields || !scenario) return;
+    const id = ++req.current;
     setBusy(true);
-    setError(null);
+    setErr(null);
+    setStale(false);
     try {
-      const signed = await signSupplier(scenario.fields, liveRef.current);
-      if (id !== seq.current) return;
-      const next = { ...scenario, signed, note: "The current fields were signed again in your browser with the registered demo supplier key." };
-      setScenario(next);
-      await run(next, id);
+      const signed = await signSupplier(fields, live);
+      if (id !== req.current) return;
+      setPreset("genuine");
+      setScenario({ preset: "genuine", fields: { ...fields }, signed });
+      const v = await simulateScenario(fields, signed, live);
+      if (id === req.current) setVerdict(v);
     } catch (e) {
-      if (id === seq.current) { setError(message(e)); setBusy(false); }
+      if (id === req.current) setErr(message(e));
+    } finally {
+      if (id === req.current) setBusy(false);
     }
   }
 
-  const f = scenario?.fields;
-  const original = scenario?.signed.fields;
-  const isRotation = preset === "rotation";
-  const supplier = live.suppliers.find(s => s.supplier_id === (f?.supplierId ?? supplierId));
-  const active = PRESETS.find(p => p.id === preset)!;
-  const changed = (k: keyof Fields) => !!f && !!original && f[k] !== original[k];
-
-  function field(key: keyof Fields, label: string, opts: { full?: boolean; mono?: boolean; readOnly?: boolean } = {}) {
-    return <label className={"field " + (opts.full ? "full " : "") + (changed(key) ? "changed" : "")}>
-      <span>{label}{changed(key) && <em>Changed after signing</em>}</span>
-      <input value={f?.[key] ?? ""} onChange={e => edit(key, e.target.value)} disabled={!f}
-        readOnly={opts.readOnly} className={opts.mono ? "mono" : ""} spellCheck={false} autoComplete="off"
-        inputMode={key === "amount" ? "decimal" : undefined}/>
-    </label>;
+  function edit(patch: Partial<Fields>) {
+    if (!fields) return;
+    const next = { ...fields, ...patch };
+    setFields(next);
+    setStale(true);
+    // Reset "Attack preset" badge when user restores fields to valid signed values
+    if (scenario && (preset === "recipient" || preset === "amount") && fieldsMatchSigned(next, scenario.signed)) {
+      setPreset("genuine");
+    }
   }
 
-  return <div>
-    <div className="preset-grid" role="group" aria-label="Invoice simulation presets">
-      {PRESETS.map((p, i) => <button type="button" key={p.id} className={"preset " + (preset === p.id ? "selected " : "") + (p.id === "genuine" ? "good" : "bad")}
-        aria-pressed={preset === p.id} onClick={() => void choose(p.id, supplierId)}>
-        <span className="preset-num">{i === 0 ? <Icon name="check" size={14}/> : String(i + 1).padStart(2, "0")}</span>
-        <span>{p.title}</span>
-      </button>)}
-    </div>
-    <div className="split">
-      <section className="panel">
-        <div className="panel-head">
-          <div><span className="eyebrow">01 / Incoming request</span><h3>{isRotation ? "Requested Key and Payout Change" : "Incoming Supplier Invoice"}</h3></div>
-          <span className={"badge " + (preset === "genuine" ? "green" : "amber")}>{preset === "genuine" ? "Genuine" : "Attack preset"}</span>
-        </div>
-        <div className="panel-body">
-          <p className="scenario-description">{scenario?.note ?? active.description}</p>
-          <div className="form-grid">
-            <label className="field full"><span>Supplier</span>
-              <select value={supplierId} onChange={e => { setSupplierId(e.target.value); void choose(preset, e.target.value); }}>
-                {live.suppliers.map(s => <option key={s.supplier_id} value={s.supplier_id}>{s.name} ({s.supplier_id})</option>)}
-              </select>
-            </label>
-            {!isRotation && field("invoiceId", "Invoice ID", { mono: true })}
-            {!isRotation && field("amount", "Amount (CSUSD)", { mono: true })}
-            {isRotation && <>
-              <div className="field"><span>Rotation nonce</span><div className="readonly mono">{scenario?.signed.nonce?.toString() ?? "..."}</div></div>
-              <div className="field"><span>Proposed new key</span><div className="readonly mono">Attacker ML-DSA-44</div></div>
-            </>}
-            {field("recipient", isRotation ? "Proposed payout address" : "Payout address", { full: true, mono: true })}
-            {field("muxedId", "Reconciliation muxed ID", { mono: true })}
-            {field("expiry", "Expiry (Unix seconds)", { mono: true })}
-          </div>
-          <div className="field-meta">
-            <span>{f && /^\d+$/.test(f.expiry) && Number(f.expiry) < 8640000000000 ? "Expires " + dateTime(Number(f.expiry)) : "Enter a valid expiry"}</span>
-            {!isRotation && <span>On-chain invoice status: <strong>{paid && paid.key === invoiceKey ? paid.value === null ? "Unavailable" : paid.value ? "Paid" : "Unpaid" : "Checking..."}</strong></span>}
-          </div>
+  function mutate(kind: "recipient" | "amount") {
+    if (!fields) return;
+    const next =
+      kind === "recipient"
+        ? { ...fields, recipient: attackerAddress(BigInt(fields.muxedId || "0")) }
+        : { ...fields, amount: "25000.00" };
+    setPreset(kind);
+    setFields(next);
+    void runCurrent(next);
+  }
 
-          {scenario && <div className="signature-box">
-            <div className="signature-top"><Icon name="key" size={16}/><strong>ML-DSA-44 signature</strong><span>{scenario.signed.signature.length.toLocaleString("en-GB")} bytes</span></div>
-            <code>{bytesToHex(scenario.signed.signature.slice(0, 32))}...</code>
-            <div className="signature-bottom"><span>Signer: {scenario.signed.signer}</span><span>{scenario.signed.context || INVOICE_CONTEXT}</span></div>
-          </div>}
+  async function checkInvoice() {
+    if (!lookup.id.trim()) return;
+    setLookup((l) => ({ ...l, busy: true, err: null }));
+    try {
+      const paid = await checkPaid(lookup.sup, lookup.id.trim());
+      setLookup((l) => ({ ...l, busy: false, paid }));
+    } catch (e) {
+      setLookup((l) => ({ ...l, busy: false, paid: null, err: message(e) }));
+    }
+  }
 
-          <div className="actions">
-            <button className="button primary" disabled={!scenario} onClick={() => { if (scenario) { const id = invalidate(); void run(scenario, id); } }}>Run live simulation <Icon name="arrow" size={16}/></button>
-            <button className="button" disabled={!scenario} onClick={() => { if (scenario) update({ ...scenario, fields: { ...scenario.signed.fields } }); }}>Restore signed fields</button>
-          </div>
-          {!isRotation && <div className="secondary-actions">
-            <button className="text-btn" disabled={!scenario} onClick={() => void resign()}>Sign current fields as demo supplier</button>
-            {supplier && scenario && <button className="text-btn" onClick={() => edit("recipient", attackerAddress(BigInt(supplier.muxed_id)))}>Insert alternate W... address</button>}
-          </div>}
-          <p className="hint">Edit any field to simulate it again. Edits keep the original signature, just like an intercepted invoice. {supplier && !isRotation && <>Registered payout: <span className="mono">{supplierFor(live, supplier.supplier_id).payout.slice(0, 10)}...</span></>}</p>
+  const isRot = scenario?.signed.context === ROTATION_CONTEXT_CHECK(scenario);
+  const currentPreset = PRESETS.find((p) => p.id === preset)!;
+  const tampered =
+    Boolean(fields && scenario && !fieldsMatchSigned(fields, scenario.signed));
+  const showAttackBadge = tampered || currentPreset.isAttack;
+
+  return (
+    <section id="simulator" className="section simulator-section">
+      <div className="section-head compact-head">
+        <div>
+          <span className="eyebrow">Live two-sided attack simulator</span>
+          <h2>Test an attack live on Stellar Testnet</h2>
         </div>
-      </section>
-      <VerdictPanel verdict={verdict} busy={busy} error={error}/>
-    </div>
-  </div>;
+        <p>Every click runs a real Soroban RPC simulation against the deployed Protocol 30 contract. No wallet required.</p>
+      </div>
+
+      <div className="preset-grid" role="group" aria-label="Attack and invoice scenarios">
+        {PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            disabled={!live || busy}
+            aria-pressed={preset === p.id}
+            className={"preset " + (preset === p.id ? "active " : "") + (p.isAttack ? "attack" : "ok")}
+            onClick={() => void runPreset(p.id)}
+          >
+            <Icon name={p.isAttack ? "x" : "check"} size={15} />
+            <span>{p.short}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="mobile-status-bar">
+        <span className={"badge " + (busy ? "neutral" : verdict?.result.ok ? "green" : "red")}>
+          {busy ? "Simulating..." : verdict?.result.ok ? "PASS on Testnet" : "REJECTED on Testnet"}
+        </span>
+        <a href="#verdict-card" className="jump-link">
+          Jump to verdict <Icon name="arrow" size={14} />
+        </a>
+      </div>
+
+      <div className="split">
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <span className="eyebrow">01 / {isRot ? "Rotation request" : "Signed invoice"}</span>
+              <h3>{currentPreset.title}</h3>
+            </div>
+            <span className={"badge " + (showAttackBadge ? "red" : "green")}>
+              {tampered ? "Modified after signing" : currentPreset.isAttack ? "Attack preset" : "Signed intact"}
+            </span>
+          </div>
+          <div className="panel-body">
+            <p className="hint">{scenario?.note ?? currentPreset.description}</p>
+            {fields ? (
+              <>
+                <div className="form-grid">
+                  <label className="field">
+                    <span>Supplier</span>
+                    <select
+                      value={fields.supplierId}
+                      disabled={busy}
+                      onChange={(e) => void runPreset(preset, e.target.value)}
+                    >
+                      {live?.suppliers.map((s) => (
+                        <option key={s.supplier_id} value={s.supplier_id}>
+                          {s.name} ({s.supplier_id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Invoice ID</span>
+                    <input
+                      value={fields.invoiceId}
+                      disabled={isRot}
+                      onChange={(e) => edit({ invoiceId: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Amount (CSUSD test dollars)</span>
+                    <input
+                      value={fields.amount}
+                      disabled={isRot}
+                      onChange={(e) => edit({ amount: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Payment reference (muxed ID)</span>
+                    <input
+                      value={fields.muxedId}
+                      onChange={(e) => edit({ muxedId: e.target.value })}
+                    />
+                  </label>
+                  <label className="field full">
+                    <span>{isRot ? "Proposed payout address" : "Payout address (M... or W...)"}</span>
+                    <input
+                      className="mono"
+                      value={fields.recipient}
+                      onChange={(e) => edit({ recipient: e.target.value })}
+                    />
+                  </label>
+                  <label className="field full">
+                    <span>
+                      Payment deadline <small>(Unix {fields.expiry} / {dateTime(Number(fields.expiry))})</small>
+                    </span>
+                    <input
+                      className="mono"
+                      value={fields.expiry}
+                      onChange={(e) => edit({ expiry: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                {!isRot && (
+                  <div className="tamper-bar">
+                    <span>Quick edit:</span>
+                    <button type="button" className="chip" disabled={busy} onClick={() => mutate("recipient")}>
+                      Swap payout address
+                    </button>
+                    <button type="button" className="chip" disabled={busy} onClick={() => mutate("amount")}>
+                      Inflate amount 10x
+                    </button>
+                    {tampered && scenario && (
+                      <button
+                        type="button"
+                        className="chip"
+                        disabled={busy}
+                        onClick={() => {
+                          setFields({ ...scenario.signed.fields });
+                          setPreset("genuine");
+                          void runCurrent(scenario.signed.fields);
+                        }}
+                      >
+                        Restore original
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={!live || busy}
+                    onClick={() => void runCurrent()}
+                  >
+                    {busy ? "Simulating..." : "Simulate on Testnet"}
+                  </button>
+                  {!isRot && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={!live || busy}
+                      onClick={() => void resign()}
+                    >
+                      Re-sign as supplier
+                    </button>
+                  )}
+                </div>
+
+                {scenario && (
+                  <div className="sig-box">
+                    <div>
+                      <span>Signed by</span>
+                      <strong>{scenario.signed.signer}</strong>
+                    </div>
+                    <div>
+                      <span>ML-DSA-44 signature ({scenario.signed.signature.length} bytes)</span>
+                      <Hex bytes={scenario.signed.signature} label="Signature hex" />
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="hint">{live ? "Preparing signed invoice..." : "Connecting to Stellar Testnet..."}</p>
+            )}
+          </div>
+        </section>
+
+        <VerdictPanel
+          verdict={verdict}
+          fields={fields}
+          signed={scenario?.signed}
+          preset={preset}
+          busy={busy}
+          error={err}
+          stale={stale}
+        />
+      </div>
+
+      <div className="panel lookup-panel">
+        <div className="lookup-head">
+          <strong>Live on-chain replay lookup</strong>
+          <span>Check whether an invoice ID has already been settled in the deployed contract.</span>
+        </div>
+        <div className="lookup">
+          <label className="field">
+            <span>Supplier</span>
+            <select
+              value={lookup.sup}
+              onChange={(e) => setLookup((l) => ({ ...l, sup: e.target.value, paid: null }))}
+            >
+              {live?.suppliers.map((s) => (
+                <option key={s.supplier_id} value={s.supplier_id}>
+                  {s.supplier_id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field grow">
+            <span>Invoice ID</span>
+            <input
+              value={lookup.id}
+              onChange={(e) => setLookup((l) => ({ ...l, id: e.target.value, paid: null }))}
+              placeholder="INV-2026-..."
+            />
+          </label>
+          <button
+            type="button"
+            className="button"
+            disabled={!live || lookup.busy || !lookup.id.trim()}
+            onClick={() => void checkInvoice()}
+          >
+            {lookup.busy ? "Checking..." : "Check paid status"}
+          </button>
+          {lookup.paid !== null && (
+            <span className={"badge " + (lookup.paid ? "red" : "green")}>
+              {lookup.paid ? "Already paid (replay blocked)" : "Unpaid"}
+            </span>
+          )}
+          {lookup.err && <span className="field-error">{lookup.err}</span>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ROTATION_CONTEXT_CHECK(sc: Scenario | null): string {
+  return sc?.signed.context === INVOICE_CONTEXT ? "__none__" : sc?.signed.context ?? "__none__";
 }

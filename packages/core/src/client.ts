@@ -11,6 +11,7 @@ import {
 } from "@stellar/stellar-sdk";
 import {
   CONTRACT_ERRORS,
+  RPC_TIMEOUT_MS,
   TESTNET_NETWORK_PASSPHRASE,
   TESTNET_RPC_URL,
   stellarExpertTxUrl,
@@ -47,6 +48,12 @@ export interface SupplierView {
   registered_at: bigint;
 }
 
+export interface InvoiceApprovalView {
+  max_amount: bigint;
+  expiry: bigint;
+  active: boolean;
+}
+
 export interface PendingRotationView {
   supplier_id: string;
   nonce: bigint;
@@ -80,6 +87,34 @@ export interface InvokeResult<T = unknown> {
   feeChargedStroops: number;
   feeChargedXlm: string;
   retval?: T;
+}
+
+/**
+ * Race an async RPC call against an AbortSignal.timeout deadline so hung RPC calls
+ * fail fast instead of stalling CLI scripts or UI simulations.
+ */
+export async function withRpcTimeout<T>(
+  promise: Promise<T>,
+  label: string,
+  timeoutMs: number = RPC_TIMEOUT_MS,
+): Promise<T> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error(`Soroban RPC timeout after ${timeoutMs}ms (${label})`));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export function createTestnetServer(rpcUrl: string = TESTNET_RPC_URL): rpc.Server {
@@ -201,7 +236,7 @@ export async function buildContractTx(
   args: xdr.ScVal[],
   networkPassphrase: string = TESTNET_NETWORK_PASSPHRASE,
 ): Promise<Transaction> {
-  const account = await server.getAccount(sourcePublicKey);
+  const account = await withRpcTimeout(server.getAccount(sourcePublicKey), `getAccount(${method})`);
   const contract = new Contract(contractId);
   return new TransactionBuilder(account, {
     fee: "100000",
@@ -221,7 +256,7 @@ export async function simulateContractCall<T = unknown>(
   networkPassphrase: string = TESTNET_NETWORK_PASSPHRASE,
 ): Promise<SimulationResult<T>> {
   const tx = await buildContractTx(server, contractId, sourcePublicKey, method, args, networkPassphrase);
-  const sim = await server.simulateTransaction(tx);
+  const sim = await withRpcTimeout(server.simulateTransaction(tx), `simulate(${method})`);
   if (!rpc.Api.isSimulationSuccess(sim)) {
     const errStr = "error" in sim ? String(sim.error) : "Simulation failed";
     return {
@@ -250,7 +285,7 @@ export async function invokeContractCall<T = unknown>(
   networkPassphrase: string = TESTNET_NETWORK_PASSPHRASE,
 ): Promise<InvokeResult<T>> {
   const tx = await buildContractTx(server, contractId, signer.publicKey(), method, args, networkPassphrase);
-  const sim = await server.simulateTransaction(tx);
+  const sim = await withRpcTimeout(server.simulateTransaction(tx), `simulate(${method})`);
   if (!rpc.Api.isSimulationSuccess(sim)) {
     const errStr = "error" in sim ? String(sim.error) : "Simulation failed";
     throw new Error(`Simulation failed for ${method}: ${parseContractError(errStr)} (${errStr})`);
@@ -259,7 +294,7 @@ export async function invokeContractCall<T = unknown>(
   const assembled = rpc.assembleTransaction(tx, sim).build();
   assembled.sign(signer);
 
-  const send = await server.sendTransaction(assembled);
+  const send = await withRpcTimeout(server.sendTransaction(assembled), `send(${method})`);
   if (send.status === "ERROR") {
     throw new Error(`sendTransaction ERROR for ${method}: ${JSON.stringify(send.errorResult)}`);
   }
@@ -267,7 +302,7 @@ export async function invokeContractCall<T = unknown>(
   let getRes: rpc.Api.GetTransactionResponse | undefined;
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 1000));
-    getRes = await server.getTransaction(send.hash);
+    getRes = await withRpcTimeout(server.getTransaction(send.hash), `getTransaction(${method})`);
     if (getRes.status !== "NOT_FOUND") break;
   }
   if (!getRes || getRes.status !== "SUCCESS") {
@@ -363,6 +398,27 @@ export async function getSupplier(
   return sim.retval ?? null;
 }
 
+export async function getApproval(
+  server: rpc.Server,
+  contractId: string,
+  sourcePublicKey: string,
+  supplierId: string,
+  invoiceId: string,
+): Promise<InvoiceApprovalView | null> {
+  const sim = await simulateContractCall<InvoiceApprovalView | null>(
+    server,
+    contractId,
+    sourcePublicKey,
+    "get_approval",
+    [
+      nativeToScVal(supplierId, { type: "symbol" }),
+      nativeToScVal(invoiceId, { type: "string" }),
+    ],
+  );
+  if (!sim.ok) throw new Error(`getApproval failed: ${sim.error}`);
+  return sim.retval ?? null;
+}
+
 export async function getPendingRotation(
   server: rpc.Server,
   contractId: string,
@@ -414,5 +470,5 @@ export async function getTreasuryBalance(
     [],
   );
   if (!sim.ok) throw new Error(`getTreasuryBalance failed: ${sim.error}`);
-  return BigInt(sim.retval ?? 0);
+  return BigInt(sim.retval ?? 0n);
 }

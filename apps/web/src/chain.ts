@@ -1,158 +1,312 @@
-import { Account, Address, Contract, Transaction, TransactionBuilder, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import {
-  CONTRACT_ERRORS, INVOICE_CONTEXT, ROTATION_CONTEXT, TESTNET_NETWORK_PASSPHRASE, TESTNET_RPC_URL,
-  bytesToHex, bytesToScVal, createTestnetServer, encodeMuxedAccount, encodeMuxedContract,
-  formatCsusd, generateMlDsa44Keypair, invoiceToScVal, parseCsusd, rotationRequestToScVal,
-  signWithContext, verifyWithContext,
-  type InvoiceInput, type MlDsa44Keypair, type PendingRotationView, type RotationRequestInput, type SupplierView,
+  Address,
+  Contract,
+  Transaction,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
+import {
+  CONTRACT_ERRORS,
+  INVOICE_CONTEXT,
+  ROTATION_CONTEXT,
+  TESTNET_NETWORK_PASSPHRASE,
+  bytesToHex,
+  bytesToScVal,
+  encodeMuxedAccount,
+  encodeMuxedContract,
+  formatCsusd,
+  generateMlDsa44Keypair,
+  invoiceToScVal,
+  parseContractError,
+  parseCsusd,
+  rotationRequestToScVal,
+  signWithContext,
+  stellarExpertContractUrl,
+  stellarExpertTxUrl,
+  verifyWithContext,
+  withRpcTimeout,
+  type InvoiceApprovalView,
+  type InvoiceInput,
+  type MlDsa44Keypair,
+  type PendingRotationView,
+  type RotationRequestInput,
+  type SupplierView,
 } from "@countersign/core";
 import deployment from "../../../deployment.json";
 import evidence from "../../../evidence.json";
 
 export { deployment, evidence };
 export const CONTRACT = deployment.countersignContractId;
+export const VAULT_CONTRACT = deployment.supplierVaultContractId;
 export const TOKEN = deployment.csusdTokenContractId;
 export const BOOKKEEPER = deployment.accounts.bookkeeper;
-export const server = createTestnetServer(TESTNET_RPC_URL);
+export const ADMIN = deployment.accounts.admin;
+export const RPC_URL = deployment.rpcUrl;
+export const server = new rpc.Server(RPC_URL);
 
-export interface CallResult {
+export const txUrl = stellarExpertTxUrl;
+export const contractUrl = stellarExpertContractUrl;
+
+export const DEMO_INVOICE_ID = "INV-DEMO-2026-01";
+export const DEMO_PO_CAP = "2500.00";
+
+export const DEMO_KEYS: Record<string, MlDsa44Keypair> = {
+  pk1: generateMlDsa44Keypair(new Uint8Array(32).fill(0x31)),
+  pk2: generateMlDsa44Keypair(new Uint8Array(32).fill(0x32)),
+  pk3: generateMlDsa44Keypair(new Uint8Array(32).fill(0x33)),
+};
+
+export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+export function demoKeyFor(s: SupplierView): MlDsa44Keypair | null {
+  const pk = new Uint8Array(s.pk);
+  for (const k of Object.values(DEMO_KEYS)) if (equalBytes(pk, k.publicKey)) return k;
+  return null;
+}
+
+export function money(stroops: bigint): string {
+  const s = formatCsusd(stroops);
+  const [w, f = "00"] = s.split(".");
+  return Number(w).toLocaleString("en-GB") + "." + f.padEnd(2, "0");
+}
+
+export function short(v: string, a = 8, b = 6): string {
+  return v.length > a + b + 3 ? `${v.slice(0, a)}...${v.slice(-b)}` : v;
+}
+
+export function duration(sec: number): string {
+  if (sec <= 0) return "Ready now";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  if (d) return h ? `${d}d ${h}h` : `${d}d`;
+  if (h) return m ? `${h}h ${m}m` : `${h}h`;
+  return m ? `${m}m ${s}s` : `${s}s`;
+}
+
+export function dateTime(unixSec: number | bigint): string {
+  const d = new Date(Number(unixSec) * 1000);
+  return Number.isNaN(d.getTime())
+    ? String(unixSec)
+    : d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC";
+}
+
+export interface CallResult<T = unknown> {
   ok: boolean;
-  value?: any;
+  value?: T;
   error?: string;
+  code?: string;
   cpu?: number;
   fee?: number;
-  ledger: number;
-  elapsedMs: number;
 }
 
-// Unsigned transactions are used only for read-only simulation. Nothing is submitted.
-export async function call(method: string, args: xdr.ScVal[] = [], contractId = CONTRACT): Promise<CallResult> {
-  const start = performance.now();
-  const tx = new TransactionBuilder(new Account(BOOKKEEPER, "0"), {
-    fee: "100",
+export async function simulate<T = unknown>(
+  method: string,
+  args: xdr.ScVal[],
+  source = BOOKKEEPER,
+  contractId = CONTRACT,
+): Promise<CallResult<T>> {
+  const account = await withRpcTimeout(server.getAccount(source), `getAccount(${method})`);
+  const tx = new TransactionBuilder(account, {
+    fee: "100000",
     networkPassphrase: TESTNET_NETWORK_PASSPHRASE,
-  }).addOperation(new Contract(contractId).call(method, ...args)).setTimeout(60).build();
-  const sim = await server.simulateTransaction(tx);
-  const elapsedMs = Math.round(performance.now() - start);
-  if (rpc.Api.isSimulationError(sim)) {
-    return { ok: false, error: sim.error, ledger: sim.latestLedger, elapsedMs };
+  })
+    .addOperation(new Contract(contractId).call(method, ...args))
+    .setTimeout(60)
+    .build();
+  const sim = await withRpcTimeout(server.simulateTransaction(tx), `simulate(${method})`);
+  if (!rpc.Api.isSimulationSuccess(sim)) {
+    const error = "error" in sim ? String(sim.error) : "Simulation failed";
+    return { ok: false, error, code: parseContractError(error) };
   }
-  if (rpc.Api.isSimulationRestore(sim)) {
-    return { ok: false, error: "RPC reports that archived contract storage must be restored before this call can run.", ledger: sim.latestLedger, elapsedMs };
-  }
-  const resources = sim.transactionData.build().resources;
-  return {
-    ok: true,
-    value: sim.result?.retval ? scValToNative(sim.result.retval) : undefined,
-    cpu: Number(resources.instructions),
-    fee: Number(sim.minResourceFee),
-    ledger: sim.latestLedger,
-    elapsedMs,
-  };
+  const built: any = sim.transactionData.build();
+  const cpu = Number(built?.resources?.instructions ?? 0);
+  const fee = Number(sim.minResourceFee ?? 0);
+  const value = sim.result?.retval ? (scValToNative(sim.result.retval) as T) : undefined;
+  return { ok: true, value, cpu, fee };
 }
 
-export async function read<T>(method: string, args: xdr.ScVal[] = [], contractId = CONTRACT): Promise<T> {
-  const r = await call(method, args, contractId);
-  if (!r.ok) throw new Error(`${method}: ${r.error ?? "simulation failed"}`);
+async function read<T>(method: string, args: xdr.ScVal[] = [], contractId = CONTRACT): Promise<T> {
+  const r = await simulate<T>(method, args, BOOKKEEPER, contractId);
+  if (!r.ok) throw new Error(r.code || r.error || `${method} failed`);
   return r.value as T;
 }
-
-export const sym = (s: string) => nativeToScVal(s, { type: "symbol" });
-export const addr = (s: string) => Address.fromString(s).toScVal();
 
 export interface PaidInvoice {
   supplierId: string;
   invoiceId: string;
   amount: string;
+  recipient: string;
   hash: string;
   paid: boolean;
 }
 
 export interface LiveState {
+  protocol: number;
+  ledger: number;
+  ledgerTime: number;
+  clockOffset: number;
   balance: bigint;
   sacBalance: bigint;
-  decimals: number;
+  vaultBalance: bigint;
   suppliers: SupplierView[];
   pending: Record<string, PendingRotationView | null>;
-  fingerprints: Record<string, string>;
-  invoices: PaidInvoice[];
-  admin: string;
-  token: string;
   bookkeeperEnabled: boolean;
-  ledger: number;
-  protocol: string;
-  updatedAt: number;
-  clockOffset: number;
+  invoices: PaidInvoice[];
+  loadedAt: number;
 }
 
-export async function checkPaid(supplierId: string, invoiceId: string): Promise<boolean> {
-  return Boolean(await read<boolean>("is_invoice_paid", [sym(supplierId), nativeToScVal(invoiceId, { type: "string" })]));
+export function evidencePaidInvoices(): Omit<PaidInvoice, "paid">[] {
+  const d: any = evidence.demoRun;
+  const rows: Omit<PaidInvoice, "paid">[] = [];
+  if (d.validInvoicePayment?.invoiceId) {
+    rows.push({
+      supplierId: d.validInvoicePayment.supplierId || d.registerSupplier?.supplierId || "acme_uk",
+      invoiceId: d.validInvoicePayment.invoiceId,
+      amount: d.validInvoicePayment.amountCsusd,
+      recipient: d.validInvoicePayment.recipientMuxed,
+      hash: d.validInvoicePayment.hash,
+    });
+  }
+  if (d.validMuxedContractPayment?.invoiceId) {
+    rows.push({
+      supplierId: d.validMuxedContractPayment.supplierId || "north_fab",
+      invoiceId: d.validMuxedContractPayment.invoiceId,
+      amount: d.validMuxedContractPayment.amountCsusd,
+      recipient: d.validMuxedContractPayment.recipientMuxedW,
+      hash: d.validMuxedContractPayment.hash,
+    });
+  }
+  const post = d.rotationLifecycle?.postRotationPayWithNewKey;
+  if (post?.invoiceId) {
+    rows.push({
+      supplierId: d.rotationLifecycle?.supplierId || "rot_demo",
+      invoiceId: post.invoiceId,
+      amount: post.amountCsusd,
+      recipient: post.newRecipientMuxed,
+      hash: post.hash,
+    });
+  }
+  return rows;
 }
 
 export async function loadLive(): Promise<LiveState> {
-  const network = await server.getNetwork();
-  if (network.passphrase !== TESTNET_NETWORK_PASSPHRASE) throw new Error("RPC endpoint is not Stellar Testnet.");
-  const d = evidence.demoRun;
-  const known = [
-    { supplierId: d.registerSupplier.supplierId, invoiceId: d.validInvoicePayment.invoiceId, amount: d.validInvoicePayment.amountCsusd, hash: d.validInvoicePayment.hash },
-    { supplierId: d.registerSupplier.supplierId, invoiceId: d.rotationLifecycle.postRotationPayWithNewKey.invoiceId, amount: d.rotationLifecycle.postRotationPayWithNewKey.amountCsusd, hash: d.rotationLifecycle.postRotationPayWithNewKey.hash },
-  ];
-  const [balance, sacBalance, decimals, suppliers, config, bookkeeperEnabled, latest, paid] = await Promise.all([
+  const [latest, balance, sacBalance, vaultBalance, suppliers, bookkeeperEnabled] = await Promise.all([
+    withRpcTimeout(server.getLatestLedger(), "getLatestLedger"),
     read<bigint>("treasury_balance"),
-    read<bigint>("balance", [addr(CONTRACT)], TOKEN),
-    read<number>("decimals", [], TOKEN),
+    read<bigint>("balance", [Address.fromString(CONTRACT).toScVal()], TOKEN),
+    read<bigint>("balance", [Address.fromString(VAULT_CONTRACT).toScVal()], TOKEN).catch(() => 0n),
     read<SupplierView[]>("list_suppliers"),
-    read<{ admin: string; token: string }>("get_config"),
-    read<boolean>("is_bookkeeper", [addr(BOOKKEEPER)]),
-    server.getLatestLedger(),
-    Promise.all(known.map(i => checkPaid(i.supplierId, i.invoiceId))),
+    read<boolean>("is_bookkeeper", [Address.fromString(BOOKKEEPER).toScVal()]),
   ]);
-  const [pendingEntries, fingerprintEntries] = await Promise.all([
-    Promise.all(suppliers.map(async s => [s.supplier_id, (await read<PendingRotationView | null>("get_pending_rotation", [sym(s.supplier_id)])) ?? null] as const)),
-    Promise.all(suppliers.map(async s => [s.supplier_id, await fingerprint(s.pk)] as const)),
+  const paidSeed = evidencePaidInvoices();
+  const [pendingList, paidList] = await Promise.all([
+    Promise.all(
+      suppliers.map((s) =>
+        read<PendingRotationView | null>("get_pending_rotation", [
+          nativeToScVal(s.supplier_id, { type: "symbol" }),
+        ]),
+      ),
+    ),
+    Promise.all(paidSeed.map((i) => checkPaid(i.supplierId, i.invoiceId))),
   ]);
+  const pending: Record<string, PendingRotationView | null> = {};
+  suppliers.forEach((s, i) => {
+    pending[s.supplier_id] = pendingList[i] ?? null;
+  });
+  const ledgerTime = latest.closeTime ? Number(latest.closeTime) * 1000 : Date.now();
   return {
-    balance: BigInt(balance),
-    sacBalance: BigInt(sacBalance),
-    decimals: Number(decimals),
-    suppliers,
-    pending: Object.fromEntries(pendingEntries),
-    fingerprints: Object.fromEntries(fingerprintEntries),
-    invoices: known.map((i, n) => ({ ...i, paid: paid[n] })),
-    admin: config.admin,
-    token: config.token,
-    bookkeeperEnabled: Boolean(bookkeeperEnabled),
+    protocol: Number(latest.protocolVersion),
     ledger: latest.sequence,
-    protocol: String(network.protocolVersion),
-    updatedAt: Date.now(),
-    clockOffset: Number(latest.closeTime) * 1000 - Date.now(),
+    ledgerTime,
+    clockOffset: ledgerTime - Date.now(),
+    balance: BigInt(balance ?? 0),
+    sacBalance: BigInt(sacBalance ?? 0),
+    vaultBalance: BigInt(vaultBalance ?? 0),
+    suppliers,
+    pending,
+    bookkeeperEnabled,
+    invoices: paidSeed.map((i, idx) => ({ ...i, paid: paidList[idx] })),
+    loadedAt: Date.now(),
   };
 }
 
-export async function fingerprint(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
-  return bytesToHex(new Uint8Array(digest));
+export async function checkPaid(supplierId: string, invoiceId: string): Promise<boolean> {
+  return read<boolean>("is_invoice_paid", [
+    nativeToScVal(supplierId, { type: "symbol" }),
+    nativeToScVal(invoiceId, { type: "string" }),
+  ]);
 }
 
-// These deterministic fixtures are already public in scripts/demo-testnet.mjs.
-// They are only for the zero-value testnet demo and cannot sign Stellar transactions.
-let demoKeys: MlDsa44Keypair[] | undefined;
-export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i]);
-}
-export function demoKeyFor(supplier: SupplierView): MlDsa44Keypair | null {
-  demoKeys ??= [0x31, 0x32, 0x33].map(n => generateMlDsa44Keypair(new Uint8Array(32).fill(n)));
-  return demoKeys.find(k => equalBytes(k.publicKey, new Uint8Array(supplier.pk))) ?? null;
+export async function checkApproval(
+  supplierId: string,
+  invoiceId: string,
+): Promise<InvoiceApprovalView | null> {
+  const val = await read<InvoiceApprovalView | null>("get_approval", [
+    nativeToScVal(supplierId, { type: "symbol" }),
+    nativeToScVal(invoiceId, { type: "string" }),
+  ]);
+  if (!val) return null;
+  return {
+    max_amount: BigInt(val.max_amount),
+    expiry: BigInt(val.expiry),
+    active: Boolean(val.active),
+  };
 }
 
-export type Preset = "genuine" | "recipient" | "amount" | "replay" | "rotation";
+export type Preset = "recipient" | "cap" | "amount" | "replay" | "rotation" | "genuine";
 
-export const PRESETS: { id: Preset; title: string; short: string; description: string }[] = [
-  { id: "genuine", title: "Genuine ML-DSA-44 Signed Invoice", short: "Genuine invoice", description: "The supplier signs the invoice. The payout address and amount are unchanged." },
-  { id: "recipient", title: "Phishing Attack: Swap Payout Address", short: "Swap payout", description: "An intercepted email replaces the payout address but keeps the supplier's original signature." },
-  { id: "amount", title: "Tampered Amount", short: "Tamper amount", description: "The invoice amount is multiplied by ten while the supplier's original signature is retained." },
-  { id: "replay", title: "Replay Already-Paid Invoice", short: "Replay invoice", description: "An invoice ID that the treasury has already settled is submitted again." },
-  { id: "rotation", title: "Forged Key/Payout Change", short: "Forge rotation", description: "An attacker signs a payout and key change with their own ML-DSA-44 key." },
+export const PRESETS: { id: Preset; title: string; short: string; description: string; isAttack: boolean }[] = [
+  {
+    id: "recipient",
+    title: "Phishing Attack: Swapped Payout Address",
+    short: "Swap payout",
+    description: "An intercepted email replaces the payout address while keeping the supplier's original signature.",
+    isAttack: true,
+  },
+  {
+    id: "cap",
+    title: "Over Buyer PO Cap",
+    short: "Over PO cap",
+    description: "Valid supplier ML-DSA-44 signature for 3,500 CSUSD, but your on-chain PO cap for this invoice is 2,500 CSUSD.",
+    isAttack: true,
+  },
+  {
+    id: "amount",
+    title: "Tampered Amount",
+    short: "Tamper amount",
+    description: "The invoice amount is inflated from 2,500 to 25,000 CSUSD while reusing the supplier's original signature.",
+    isAttack: true,
+  },
+  {
+    id: "replay",
+    title: "Replay Already-Paid Invoice",
+    short: "Replay invoice",
+    description: "An invoice ID that the treasury already settled on-chain is submitted a second time.",
+    isAttack: true,
+  },
+  {
+    id: "rotation",
+    title: "Forged Key/Payout Change",
+    short: "Forge rotation",
+    description: "An attacker signs a supplier payout and key change with their own unregistered ML-DSA-44 key.",
+    isAttack: true,
+  },
+  {
+    id: "genuine",
+    title: "Genuine Two-Sided Invoice",
+    short: "Genuine invoice",
+    description: "Within your on-chain 2,500 CSUSD PO cap AND validly signed by the registered supplier's ML-DSA-44 key.",
+    isAttack: false,
+  },
 ];
 
 export interface Fields {
@@ -181,6 +335,14 @@ export interface Scenario {
   note?: string;
 }
 
+export interface ProofEvidence {
+  label: string;
+  hash: string;
+  url: string;
+  cpu?: number;
+  feeXlm?: string;
+}
+
 export interface Verdict {
   result: CallResult;
   payload: Uint8Array;
@@ -189,7 +351,71 @@ export interface Verdict {
   localValid: boolean | null;
   signedPayload: Uint8Array;
   signature: Uint8Array;
+  approval: InvoiceApprovalView | null;
+  alreadyPaid: boolean;
   time: number;
+}
+
+export function proofForPreset(preset: Preset): ProofEvidence | null {
+  const d: any = evidence.demoRun;
+  const payMetrics = evidence.metrics?.mlDsa44Pay;
+  const map: Record<Preset, ProofEvidence | null> = {
+    genuine: d.validInvoicePayment?.hash
+      ? {
+          label: "Verified two-sided payment tx",
+          hash: d.validInvoicePayment.hash,
+          url: d.validInvoicePayment.url,
+          cpu: d.validInvoicePayment.cpuInstructions ?? payMetrics?.cpuInstructions,
+          feeXlm: d.validInvoicePayment.feeChargedXlm ?? payMetrics?.feeChargedXlm,
+        }
+      : null,
+    recipient: d.tamperedRecipientRefusal?.onChainFailedTx?.hash
+      ? {
+          label: "Verified on-chain refusal tx",
+          hash: d.tamperedRecipientRefusal.onChainFailedTx.hash,
+          url: d.tamperedRecipientRefusal.onChainFailedTx.url,
+          cpu: payMetrics?.cpuInstructions,
+          feeXlm: payMetrics?.feeChargedXlm,
+        }
+      : null,
+    cap: d.exceedsApprovedCapRefusal?.onChainFailedTx?.hash
+      ? {
+          label: "Verified PO-cap refusal tx",
+          hash: d.exceedsApprovedCapRefusal.onChainFailedTx.hash,
+          url: d.exceedsApprovedCapRefusal.onChainFailedTx.url,
+          cpu: payMetrics?.cpuInstructions,
+          feeXlm: payMetrics?.feeChargedXlm,
+        }
+      : null,
+    amount: d.tamperedAmountRefusal?.onChainFailedTx?.hash
+      ? {
+          label: "Verified on-chain refusal tx",
+          hash: d.tamperedAmountRefusal.onChainFailedTx.hash,
+          url: d.tamperedAmountRefusal.onChainFailedTx.url,
+          cpu: payMetrics?.cpuInstructions,
+          feeXlm: payMetrics?.feeChargedXlm,
+        }
+      : null,
+    replay: d.replayedInvoiceRefusal?.onChainFailedTx?.hash
+      ? {
+          label: "Verified replay refusal tx",
+          hash: d.replayedInvoiceRefusal.onChainFailedTx.hash,
+          url: d.replayedInvoiceRefusal.onChainFailedTx.url,
+          cpu: payMetrics?.cpuInstructions,
+          feeXlm: payMetrics?.feeChargedXlm,
+        }
+      : null,
+    rotation: d.forgedRotationRefusal?.onChainFailedTx?.hash
+      ? {
+          label: "Verified forged-rotation refusal tx",
+          hash: d.forgedRotationRefusal.onChainFailedTx.hash,
+          url: d.forgedRotationRefusal.onChainFailedTx.url,
+          cpu: payMetrics?.cpuInstructions,
+          feeXlm: payMetrics?.feeChargedXlm,
+        }
+      : null,
+  };
+  return map[preset] ?? null;
 }
 
 export function uniqueId(prefix = "WEB"): string {
@@ -198,11 +424,11 @@ export function uniqueId(prefix = "WEB"): string {
   return `${prefix}-${new Date().getUTCFullYear()}-${bytesToHex(bytes).toUpperCase()}`;
 }
 
-export function baseFields(s: SupplierView, live: LiveState): Fields {
+export function baseFields(s: SupplierView, live: LiveState, invoiceId = DEMO_INVOICE_ID, amount = "2500.00"): Fields {
   return {
     supplierId: s.supplier_id,
-    invoiceId: uniqueId(),
-    amount: "1250.00",
+    invoiceId,
+    amount,
     recipient: s.payout,
     muxedId: String(s.muxed_id),
     expiry: String(Math.floor((Date.now() + live.clockOffset) / 1000) + 3600),
@@ -225,16 +451,20 @@ export function toInvoice(f: Fields): InvoiceInput {
   if (!/^[A-Za-z0-9_]{1,32}$/.test(f.supplierId)) throw new Error("Invalid supplier ID.");
   if (!/^\d+(\.\d{1,7})?$/.test(f.amount.trim())) throw new Error("Enter a CSUSD amount with up to 7 decimal places.");
   const amount = parseCsusd(f.amount);
-  if (amount >= (1n << 127n)) throw new Error("Amount is too large.");
-  try { Address.fromString(f.recipient.trim()); } catch { throw new Error("Enter a valid Stellar payout address (G..., M..., C..., or W...)."); }
+  if (amount >= 1n << 127n) throw new Error("Amount is too large.");
+  try {
+    Address.fromString(f.recipient.trim());
+  } catch {
+    throw new Error("Enter a valid Stellar payout address (G..., M..., C..., or W...).");
+  }
   return {
     supplierId: f.supplierId,
     invoiceId: f.invoiceId,
     token: TOKEN,
     amount,
     recipient: f.recipient.trim(),
-    muxedId: uint(f.muxedId, "Muxed ID"),
-    expiry: uint(f.expiry, "Expiry"),
+    muxedId: uint(f.muxedId, "Payment reference (muxed ID)"),
+    expiry: uint(f.expiry, "Payment deadline"),
   };
 }
 
@@ -255,7 +485,7 @@ function rotationFor(f: Fields, nonce: bigint, newPk: Uint8Array): RotationReque
 }
 
 export function supplierFor(live: LiveState, id: string): SupplierView {
-  const s = live.suppliers.find(x => x.supplier_id === id);
+  const s = live.suppliers.find((x) => x.supplier_id === id);
   if (!s) throw new Error(`Supplier ${id} is not registered.`);
   return s;
 }
@@ -263,17 +493,22 @@ export function supplierFor(live: LiveState, id: string): SupplierView {
 export async function signSupplier(fields: Fields, live: LiveState): Promise<Signed> {
   const s = supplierFor(live, fields.supplierId);
   const key = demoKeyFor(s);
-  if (!key) throw new Error("This supplier's current key is not one of the public demo keys. Use the browser signing lab or a supplier-held key.");
+  if (!key) {
+    throw new Error("This supplier's current key is not one of the public demo keys.");
+  }
   const payload = await invoicePayload(fields);
   return {
     signature: signWithContext(payload, key.secretKey, INVOICE_CONTEXT),
-    payload, fields: { ...fields }, signer: "Registered demo supplier", context: INVOICE_CONTEXT,
+    payload,
+    fields: { ...fields },
+    signer: "Registered demo supplier",
+    context: INVOICE_CONTEXT,
   };
 }
 
 async function originalReplay(invoice: PaidInvoice): Promise<Scenario | null> {
   try {
-    const tx = await server.getTransaction(invoice.hash);
+    const tx = await withRpcTimeout(server.getTransaction(invoice.hash), "getTransaction(replay)");
     if (tx.status !== "SUCCESS" || !tx.envelopeXdr) return null;
     const parsed = new Transaction(tx.envelopeXdr, TESTNET_NETWORK_PASSPHRASE);
     for (const op of parsed.operations) {
@@ -283,7 +518,8 @@ async function originalReplay(invoice: PaidInvoice): Promise<Scenario | null> {
       if (!args || args.length < 3) continue;
       const inv = scValToNative(args[1]);
       if (Number(inv.expiry) <= Math.floor(Date.now() / 1000) + 10) return null;
-      const recipient = typeof inv.recipient === "string" ? inv.recipient : Address.fromScVal(args[1]).toString();
+      const recipient =
+        typeof inv.recipient === "string" ? inv.recipient : Address.fromScVal(args[1]).toString();
       const fields: Fields = {
         supplierId: String(inv.supplier_id),
         invoiceId: String(inv.invoice_id),
@@ -298,7 +534,10 @@ async function originalReplay(invoice: PaidInvoice): Promise<Scenario | null> {
         fields,
         signed: {
           signature: new Uint8Array(scValToNative(args[2])),
-          payload, fields: { ...fields }, signer: "Original settled transaction", context: INVOICE_CONTEXT,
+          payload,
+          fields: { ...fields },
+          signer: "Original settled transaction",
+          context: INVOICE_CONTEXT,
         },
         note: "Resubmitting the exact invoice and signature recorded in the original settled transaction.",
       };
@@ -312,23 +551,24 @@ async function originalReplay(invoice: PaidInvoice): Promise<Scenario | null> {
 export async function makeScenario(preset: Preset, live: LiveState, supplierId: string): Promise<Scenario> {
   if (preset === "replay") {
     const recent = [...live.invoices].reverse();
-    const paid = recent.find(i => i.paid && i.supplierId === supplierId)
-      ?? recent.find(i => i.paid);
+    const paid = recent.find((i) => i.paid && i.supplierId === supplierId) ?? recent.find((i) => i.paid);
     if (!paid) throw new Error("No previously paid demo invoice was found on chain.");
     const original = await originalReplay(paid);
     if (original) return original;
     const s = supplierFor(live, paid.supplierId);
-    const fields = { ...baseFields(s, live), invoiceId: paid.invoiceId, amount: paid.amount };
+    const fields = baseFields(s, live, paid.invoiceId, paid.amount);
     const signed = await signSupplier(fields, live);
     return {
-      preset, fields, signed,
-      note: "The original invoice has expired or is no longer available from RPC. This request reuses its paid invoice ID with a fresh expiry, isolating the contract's replay check.",
+      preset,
+      fields,
+      signed,
+      note: "Reusing the settled invoice ID with a fresh deadline to isolate the contract's replay guard.",
     };
   }
 
   const s = supplierFor(live, supplierId);
-  const fields = baseFields(s, live);
   if (preset === "rotation") {
+    const fields = baseFields(s, live);
     const attacker = generateMlDsa44Keypair();
     const muxedId = 9999n;
     const changed = {
@@ -338,107 +578,260 @@ export async function makeScenario(preset: Preset, live: LiveState, supplierId: 
     };
     const nonce = BigInt(s.rotation_nonce);
     const req = rotationFor(changed, nonce, attacker.publicKey);
-    const payload = new Uint8Array(await read<Uint8Array>("rotation_payload", [rotationRequestToScVal(req)]));
+    const payload = new Uint8Array(
+      await read<Uint8Array>("rotation_payload", [rotationRequestToScVal(req)]),
+    );
     return {
-      preset, fields: changed,
+      preset,
+      fields: changed,
       signed: {
         signature: signWithContext(payload, attacker.secretKey, ROTATION_CONTEXT),
-        payload, fields: { ...changed }, signer: "Unregistered attacker key", context: ROTATION_CONTEXT,
-        nonce, newPk: attacker.publicKey,
+        payload,
+        fields: { ...changed },
+        signer: "Unregistered attacker key",
+        context: ROTATION_CONTEXT,
+        nonce,
+        newPk: attacker.publicKey,
       },
     };
   }
 
+  if (preset === "cap") {
+    // Supplier validly signs 3,500 CSUSD on INV-DEMO-2026-01 (buyer PO cap is 2,500 CSUSD)
+    const fields = baseFields(s, live, DEMO_INVOICE_ID, "3500.00");
+    const signed = await signSupplier(fields, live);
+    return {
+      preset,
+      fields,
+      signed,
+      note: "Supplier signature is genuine, but the invoice amount exceeds the buyer's on-chain 2,500.00 CSUSD PO cap.",
+    };
+  }
+
+  const fields = baseFields(s, live, DEMO_INVOICE_ID, "2500.00");
   const signed = await signSupplier(fields, live);
   if (preset === "recipient") {
-    return { preset, signed, fields: { ...fields, recipient: attackerAddress(BigInt(s.muxed_id)) } };
+    return {
+      preset,
+      fields: { ...fields, recipient: attackerAddress(BigInt(fields.muxedId)) },
+      signed,
+    };
   }
   if (preset === "amount") {
-    return { preset, signed, fields: { ...fields, amount: "12500.00" } };
-  }
-  return { preset, signed, fields };
-}
-
-export async function simulatePayment(fields: Fields, signature: Uint8Array, live: LiveState, signedPayload: Uint8Array): Promise<Verdict> {
-  const inv = toInvoice(fields);
-  const payload = await invoicePayload(fields);
-  const result = await call("pay", [addr(BOOKKEEPER), invoiceToScVal(inv), bytesToScVal(signature)]);
-  const s = live.suppliers.find(x => x.supplier_id === fields.supplierId);
-  let localValid: boolean | null = null;
-  if (s) {
-    try { localValid = verifyWithContext(signature, payload, new Uint8Array(s.pk), INVOICE_CONTEXT); }
-    catch { localValid = false; }
-  }
-  return { result, payload, context: INVOICE_CONTEXT, method: "pay", localValid, signedPayload, signature, time: Date.now() };
-}
-
-export async function simulateScenario(sc: Scenario, live: LiveState): Promise<Verdict> {
-  if (sc.preset !== "rotation") return simulatePayment(sc.fields, sc.signed.signature, live, sc.signed.payload);
-  const req = rotationFor(sc.fields, sc.signed.nonce!, sc.signed.newPk!);
-  const encoded = rotationRequestToScVal(req);
-  const payload = new Uint8Array(await read<Uint8Array>("rotation_payload", [encoded]));
-  const result = await call("propose_rotation", [encoded, bytesToScVal(sc.signed.signature)]);
-  const s = supplierFor(live, sc.fields.supplierId);
-  let localValid = false;
-  try { localValid = verifyWithContext(sc.signed.signature, payload, new Uint8Array(s.pk), ROTATION_CONTEXT); } catch { /* invalid signature */ }
-  return { result, payload, context: ROTATION_CONTEXT, method: "propose_rotation", localValid, signedPayload: sc.signed.payload, signature: sc.signed.signature, time: Date.now() };
-}
-
-export function errorDetails(error?: string): { raw: string; name: string; explanation: string } {
-  const text = error ?? "Unknown error";
-  const contract = text.match(/Error\(Contract,\s*#(\d+)\)/);
-  if (contract) {
-    const code = Number(contract[1]);
-    const name = CONTRACT_ERRORS[code] ?? "Unknown";
-    const explanations: Record<number, string> = {
-      1: "The caller is neither the treasury admin nor an enabled bookkeeper.",
-      3: "The supplier is not registered with this treasury.",
-      4: "The treasury admin has paused this supplier.",
-      5: "The invoice amount must be greater than zero.",
-      6: "The invoice uses a different token from the treasury token.",
-      7: "The invoice expiry has passed.",
-      8: "This supplier's invoice ID has already been paid. The treasury will not pay it twice.",
-      9: "The recipient does not match the supplier's registered payout address.",
-      10: "The reconciliation ID does not match the registered payout details.",
-      12: "The rotation nonce is no longer current.",
-      13: "A rotation is already pending for this supplier.",
-      15: "The cooling-off period has not ended.",
+    return {
+      preset,
+      fields: { ...fields, amount: "25000.00" },
+      signed,
     };
-    return { raw: `HostError: Error(Contract, #${code})`, name: `ContractError #${code}: ${name}`, explanation: explanations[code] ?? "The treasury contract rejected this request." };
   }
-  if (text.includes("Error(Crypto, InvalidInput)")) {
-    return { raw: "HostError: Error(Crypto, InvalidInput)", name: "ML-DSA-44 signature verification failed", explanation: "The signature does not authorize these exact fields under the supplier's registered key and this action's context." };
+  return { preset: "genuine", fields, signed };
+}
+
+export async function simulateScenario(
+  fields: Fields,
+  signed: Signed,
+  live: LiveState,
+): Promise<Verdict> {
+  const s = live.suppliers.find((x) => x.supplier_id === fields.supplierId);
+  const isRot = signed.context === ROTATION_CONTEXT;
+
+  if (isRot) {
+    const req = rotationFor(
+      fields,
+      signed.nonce ?? BigInt(s?.rotation_nonce ?? 0),
+      signed.newPk ?? generateMlDsa44Keypair().publicKey,
+    );
+    const payload = new Uint8Array(
+      await read<Uint8Array>("rotation_payload", [rotationRequestToScVal(req)]),
+    );
+    const result = await simulate(
+      "propose_rotation",
+      [rotationRequestToScVal(req), bytesToScVal(signed.signature)],
+      ADMIN,
+    );
+    const localValid = s
+      ? verifyWithContext(signed.signature, payload, new Uint8Array(s.pk), ROTATION_CONTEXT)
+      : null;
+    return {
+      result,
+      payload,
+      context: ROTATION_CONTEXT,
+      method: "propose_rotation",
+      localValid,
+      signedPayload: signed.payload,
+      signature: signed.signature,
+      approval: null,
+      alreadyPaid: false,
+      time: Date.now(),
+    };
   }
-  return { raw: text.split("\n")[0], name: "Simulation rejected", explanation: "The Soroban RPC did not accept this request." };
+
+  const inv = toInvoice(fields);
+  const [payload, result, approval, alreadyPaid] = await Promise.all([
+    invoicePayload(fields),
+    simulate("pay", [
+      Address.fromString(BOOKKEEPER).toScVal(),
+      invoiceToScVal(inv),
+      bytesToScVal(signed.signature),
+    ]),
+    checkApproval(fields.supplierId, fields.invoiceId).catch(() => null),
+    checkPaid(fields.supplierId, fields.invoiceId).catch(() => false),
+  ]);
+  const localValid = s
+    ? verifyWithContext(signed.signature, payload, new Uint8Array(s.pk), INVOICE_CONTEXT)
+    : null;
+  return {
+    result,
+    payload,
+    context: INVOICE_CONTEXT,
+    method: "pay",
+    localValid,
+    signedPayload: signed.payload,
+    signature: signed.signature,
+    approval,
+    alreadyPaid,
+    time: Date.now(),
+  };
 }
 
-export function short(value: string, head = 7, tail = 5): string {
-  return value.length > head + tail + 3 ? `${value.slice(0, head)}...${value.slice(-tail)}` : value;
+export function fieldsMatchSigned(fields: Fields, signed: Signed): boolean {
+  return (
+    fields.supplierId === signed.fields.supplierId &&
+    fields.invoiceId === signed.fields.invoiceId &&
+    fields.amount === signed.fields.amount &&
+    fields.recipient === signed.fields.recipient &&
+    fields.muxedId === signed.fields.muxedId &&
+    fields.expiry === signed.fields.expiry
+  );
 }
 
-export function money(value: bigint): string {
-  const [whole, frac = ""] = formatCsusd(value).split(".");
-  return `${BigInt(whole).toLocaleString("en-GB")}.${frac.padEnd(2, "0")}`;
+export interface ErrorExplain {
+  code: string;
+  name: string;
+  headline: string;
+  explanation: string;
+  raw: string;
 }
 
-export function duration(seconds: number): string {
-  const n = Math.max(0, Math.ceil(seconds));
-  if (n < 60) return `${n}s`;
-  if (n < 3600) return `${Math.floor(n / 60)}m ${n % 60}s`;
-  if (n < 86400 || n % 86400 === 0) {
-    if (n % 86400 === 0) return `${n / 86400 * 24}h`;
-    return `${Math.floor(n / 3600)}h ${Math.floor((n % 3600) / 60)}m`;
+export function errorDetails(
+  raw = "",
+  context?: { fields?: Fields; signed?: Signed; approval?: InvoiceApprovalView | null; method?: string },
+): ErrorExplain {
+  const m = raw.match(/Error\(Contract,\s*#(\d+)\)/);
+  if (m) {
+    const n = Number(m[1]);
+    const name = CONTRACT_ERRORS[n] ?? `Contract #${n}`;
+    const capStr = context?.approval ? money(context.approval.max_amount) + " CSUSD" : "the approved limit";
+    const reqStr = context?.fields?.amount ? context.fields.amount + " CSUSD" : "the invoice amount";
+    const plain: Record<number, { headline: string; explanation: string }> = {
+      1: {
+        headline: "Payment stopped. This account is not authorized to submit treasury payouts.",
+        explanation: "Only the treasury admin or an enabled delegated bookkeeper can settle invoices.",
+      },
+      3: {
+        headline: "Payment stopped. This supplier is not registered in the treasury.",
+        explanation: "Register the supplier's ML-DSA-44 public key and payout address before settling invoices.",
+      },
+      4: {
+        headline: "Payment stopped. This supplier is currently paused.",
+        explanation: "The treasury admin paused payouts for this supplier.",
+      },
+      7: {
+        headline: "Payment stopped. This invoice passed its payment deadline.",
+        explanation: "The supplier's signed deadline is in the past. Request a freshly signed invoice.",
+      },
+      8: {
+        headline: "Payment stopped. This invoice was already settled on-chain. No funds moved.",
+        explanation: "Every (supplier_id, invoice_id) pair can only be paid once, blocking duplicate or replayed submissions.",
+      },
+      9: {
+        headline: "Payment stopped. Payout address does not match the registered supplier address.",
+        explanation: "CounterSign enforces that funds only go to the supplier's registered payout account.",
+      },
+      10: {
+        headline: "Payment stopped. Payment reference (muxed ID) does not match the supplier record.",
+        explanation: "The reconciliation muxed ID must match the supplier's registered payout account.",
+      },
+      15: {
+        headline: "Rotation blocked. The supplier's cooling-off period has not elapsed yet.",
+        explanation: "Payout and key changes cannot take effect until the cooling-off delay completes.",
+      },
+      16: {
+        headline: "Payment stopped. No active buyer PO approval exists for this invoice. No funds moved.",
+        explanation: "The supplier's signature is valid, but CounterSign requires an on-chain buyer PO approval cap before any bookkeeper can release funds.",
+      },
+      17: {
+        headline: "Payment stopped. Your buyer PO approval for this invoice has expired. No funds moved.",
+        explanation: "Ask the treasury admin to record a fresh on-chain PO approval before retrying.",
+      },
+      18: {
+        headline: `Payment stopped. ${reqStr} exceeds your on-chain PO approval cap of ${capStr}. No funds moved.`,
+        explanation: "Even with a genuine supplier ML-DSA-44 signature, CounterSign blocks any invoice that exceeds the buyer's on-chain Purchase Order cap.",
+      },
+    };
+    const info = plain[n] ?? {
+      headline: `Payment stopped (${name}). No funds moved.`,
+      explanation: "The deployed Soroban contract rejected this request.",
+    };
+    return { code: `#${n}`, name, ...info, raw };
   }
-  return `${Math.floor(n / 86400)}d ${Math.floor((n % 86400) / 3600)}h`;
+
+  if (/Error\(Crypto,\s*InvalidInput\)/.test(raw)) {
+    if (context?.method === "propose_rotation") {
+      return {
+        code: "Crypto",
+        name: "Invalid ML-DSA-44 rotation signature",
+        headline: "Rotation blocked. This payout change was not signed by the supplier's registered key.",
+        explanation: "Protocol 30 ML-DSA-44 verification failed. Only the supplier's currently registered post-quantum key can start a payout rotation.",
+        raw,
+      };
+    }
+    const addrChanged = context?.fields && context?.signed && context.fields.recipient !== context.signed.fields.recipient;
+    const amtChanged = context?.fields && context?.signed && context.fields.amount !== context.signed.fields.amount;
+    const headline = addrChanged
+      ? "Payment stopped. The payout address changed after your supplier signed this invoice. No funds moved."
+      : amtChanged
+      ? "Payment stopped. The invoice amount changed after your supplier signed it. No funds moved."
+      : "Payment stopped. The supplier's post-quantum signature does not match this invoice. No funds moved.";
+    return {
+      code: "Crypto",
+      name: "ML-DSA-44 signature rejected",
+      headline,
+      explanation: "Soroban Protocol 30 ML-DSA-44 verification (CAP-87) failed against the supplier's registered 1,312-byte public key.",
+      raw,
+    };
+  }
+
+  return {
+    code: "RPC",
+    name: parseContractError(raw),
+    headline: "Payment stopped. The Stellar Testnet contract rejected this request. No funds moved.",
+    explanation: "The Soroban RPC simulation returned an error.",
+    raw,
+  };
 }
 
-export function dateTime(seconds: number | bigint): string {
-  return new Date(Number(seconds) * 1000).toLocaleString("en-GB", {
-    day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-    timeZone: "UTC", hour12: false,
-  }) + " UTC";
+export async function fingerprint(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy);
+  return bytesToHex(new Uint8Array(digest)).slice(0, 16);
 }
 
-export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
-export const contractUrl = (id: string) => `https://stellar.expert/explorer/testnet/contract/${id}`;
-export const accountUrl = (id: string) => `https://stellar.expert/explorer/testnet/account/${id}`;
+export async function simulatePayment(
+  fields: Fields,
+  signature: Uint8Array,
+  live: LiveState,
+  signedPayload: Uint8Array = new Uint8Array(),
+): Promise<Verdict> {
+  return simulateScenario(
+    fields,
+    {
+      signature,
+      payload: signedPayload,
+      fields: { ...fields },
+      signer: "Browser ephemeral ML-DSA-44 key",
+      context: INVOICE_CONTEXT,
+    },
+    live,
+  );
+}

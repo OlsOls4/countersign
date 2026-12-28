@@ -1,241 +1,369 @@
-import { useMemo, useState } from "react";
-import { encodeMuxedContract } from "@countersign/core";
 import {
-  CONTRACT, TOKEN, BOOKKEEPER, accountUrl, checkPaid, contractUrl, dateTime, duration,
-  evidence, short, txUrl, type LiveState,
+  ADMIN,
+  BOOKKEEPER,
+  CONTRACT,
+  VAULT_CONTRACT,
+  contractUrl,
+  dateTime,
+  duration,
+  evidence,
+  money,
+  short,
+  txUrl,
+  type LiveState,
 } from "./chain";
-import { CodeValue, Ext, Icon, message } from "./ui";
+import { CodeValue, Ext, Icon } from "./ui";
 
-type Category = "payment" | "refusal" | "rotation" | "setup";
-interface Row {
-  id: string;
-  title: string;
+export interface ProofRow {
+  group: string;
+  event: string;
   detail: string;
-  category: Category;
-  status: "success" | "failed" | "simulated";
+  outcome: "PASS" | "REJECTED";
   hash?: string;
+  url?: string;
 }
 
-const d = evidence.demoRun;
-const rot = d.rotationLifecycle;
+const d: any = evidence.demoRun;
+const s: any = evidence.setupTransactions;
 
-export const proofRows: Row[] = [
-  { id: "pay1", title: "Valid bookkeeper payment", detail: d.validInvoicePayment.invoiceId + " / 2,500.00 CSUSD", category: "payment", status: "success", hash: d.validInvoicePayment.hash },
-  { id: "recipient", title: "Tampered recipient", detail: d.tamperedRecipientRefusal.errorCode, category: "refusal", status: "failed", hash: d.tamperedRecipientRefusal.onChainFailedTx.hash },
-  { id: "amount", title: "Tampered amount", detail: d.tamperedAmountRefusal.errorCode, category: "refusal", status: "failed", hash: d.tamperedAmountRefusal.onChainFailedTx.hash },
-  { id: "replay", title: "Replayed invoice", detail: d.replayedInvoiceRefusal.errorCode, category: "refusal", status: "failed", hash: d.replayedInvoiceRefusal.onChainFailedTx.hash },
-  { id: "forged", title: "Forged rotation", detail: d.forgedRotationRefusal.errorCode, category: "refusal", status: "failed", hash: d.forgedRotationRefusal.onChainFailedTx.hash },
-  { id: "propose0", title: "Rotation proposed", detail: "Signed by current supplier key / nonce 0", category: "rotation", status: "success", hash: rot.proposeNonce0.hash },
-  { id: "early", title: "Early finalization blocked", detail: rot.earlyFinalizeBlocked.errorCode, category: "refusal", status: "simulated" },
-  { id: "cancel", title: "Rotation cancelled", detail: "Admin cancelled / nonce advanced to 1", category: "rotation", status: "success", hash: rot.adminCancel.hash },
-  { id: "propose1", title: "Rotation re-proposed", detail: "New supplier signature / nonce 1", category: "rotation", status: "success", hash: rot.proposeNonce1.hash },
-  { id: "finalize", title: "Rotation finalized", detail: "Applied after the cooling-off period", category: "rotation", status: "success", hash: rot.finalizeAfterCooldown.hash },
-  { id: "pay2", title: "Post-rotation payment", detail: rot.postRotationPayWithNewKey.invoiceId + " / 900.00 CSUSD", category: "payment", status: "success", hash: rot.postRotationPayWithNewKey.hash },
-  { id: "oldkey", title: "Old supplier key rejected", detail: rot.oldKeyRejectedAfterRotation.errorCode, category: "refusal", status: "simulated" },
-  { id: "mint", title: "Issue demo CSUSD", detail: "Self-issued testnet token", category: "setup", status: "success", hash: evidence.setupTransactions.mintCsusdToAdmin.hash },
-  { id: "bookkeeper", title: "Enable delegated bookkeeper", detail: "Treasury admin granted payment-only role", category: "setup", status: "success", hash: evidence.setupTransactions.enableBookkeeper.hash },
-  { id: "deposit", title: "Fund treasury", detail: "100,000.00 CSUSD deposited", category: "setup", status: "success", hash: evidence.setupTransactions.depositTreasury100kCsusd.hash },
-  { id: "register1", title: "Register acme_uk", detail: "15 second demonstration cooling-off period", category: "setup", status: "success", hash: d.registerSupplier.hash },
-  { id: "register2", title: "Register north_fab", detail: "24 hour cooling-off period", category: "setup", status: "success", hash: d.registerShowcaseSupplier.hash },
+export const proofRows: ProofRow[] = [
+  {
+    group: "Two-sided settlement",
+    event: "Buyer PO approval recorded",
+    detail: `${d.buyerApproveInvoice?.invoiceId ?? "Invoice"} capped at ${d.buyerApproveInvoice?.maxAmountCsusd ?? "2500.00"} CSUSD`,
+    outcome: "PASS",
+    hash: d.buyerApproveInvoice?.hash,
+    url: d.buyerApproveInvoice?.url,
+  },
+  {
+    group: "Two-sided settlement",
+    event: "Two-sided ML-DSA-44 pay (M... muxed)",
+    detail: `${d.validInvoicePayment?.amountCsusd ?? "2500.00"} CSUSD by bookkeeper (${d.validInvoicePayment?.cpuInstructions?.toLocaleString("en-GB") ?? ""} CPU)`,
+    outcome: "PASS",
+    hash: d.validInvoicePayment?.hash,
+    url: d.validInvoicePayment?.url,
+  },
+  {
+    group: "Two-sided settlement",
+    event: "Protocol 30 W... muxed contract pay",
+    detail: `${d.validMuxedContractPayment?.amountCsusd ?? "1750.00"} CSUSD settled into Supplier Soroban Vault (muxed ID ${d.validMuxedContractPayment?.muxedId ?? "4004"})`,
+    outcome: "PASS",
+    hash: d.validMuxedContractPayment?.hash,
+    url: d.validMuxedContractPayment?.url,
+  },
+  {
+    group: "Blocked attacks",
+    event: "Over buyer PO cap",
+    detail: `Valid supplier sig for ${d.exceedsApprovedCapRefusal?.signedAmountCsusd ?? "3500.00"} CSUSD blocked by ${d.exceedsApprovedCapRefusal?.buyerCapCsusd ?? "2000.00"} cap (#18)`,
+    outcome: "REJECTED",
+    hash: d.exceedsApprovedCapRefusal?.onChainFailedTx?.hash,
+    url: d.exceedsApprovedCapRefusal?.onChainFailedTx?.url,
+  },
+  {
+    group: "Blocked attacks",
+    event: "Missing buyer PO approval",
+    detail: "Valid supplier signature blocked with no on-chain buyer approval (#16)",
+    outcome: "REJECTED",
+    hash: d.approvalRequiredRefusal?.onChainFailedTx?.hash,
+    url: d.approvalRequiredRefusal?.onChainFailedTx?.url,
+  },
+  {
+    group: "Blocked attacks",
+    event: "Swapped payout address",
+    detail: "Phishing redirect rejected by Protocol 30 ML-DSA-44 (Error(Crypto, InvalidInput))",
+    outcome: "REJECTED",
+    hash: d.tamperedRecipientRefusal?.onChainFailedTx?.hash,
+    url: d.tamperedRecipientRefusal?.onChainFailedTx?.url,
+  },
+  {
+    group: "Blocked attacks",
+    event: "Tampered invoice amount",
+    detail: "Amount inflated 10x rejected by Protocol 30 ML-DSA-44 (Error(Crypto, InvalidInput))",
+    outcome: "REJECTED",
+    hash: d.tamperedAmountRefusal?.onChainFailedTx?.hash,
+    url: d.tamperedAmountRefusal?.onChainFailedTx?.url,
+  },
+  {
+    group: "Blocked attacks",
+    event: "Replayed invoice",
+    detail: "Duplicate submission of settled invoice rejected (#8 InvoiceAlreadyPaid)",
+    outcome: "REJECTED",
+    hash: d.replayedInvoiceRefusal?.onChainFailedTx?.hash,
+    url: d.replayedInvoiceRefusal?.onChainFailedTx?.url,
+  },
+  {
+    group: "Blocked attacks",
+    event: "Forged payout rotation",
+    detail: "Wrong ML-DSA-44 key rejected on propose_rotation (Error(Crypto, InvalidInput))",
+    outcome: "REJECTED",
+    hash: d.forgedRotationRefusal?.onChainFailedTx?.hash,
+    url: d.forgedRotationRefusal?.onChainFailedTx?.url,
+  },
+  {
+    group: "Rotation lifecycle",
+    event: "Propose rotation (nonce 0)",
+    detail: `Signed by current key on ${d.rotationLifecycle?.supplierId ?? "rot_demo"}; cooling-off started`,
+    outcome: "PASS",
+    hash: d.rotationLifecycle?.proposeNonce0?.hash,
+    url: d.rotationLifecycle?.proposeNonce0?.url,
+  },
+  {
+    group: "Rotation lifecycle",
+    event: "Buyer admin cancels rotation",
+    detail: "Cancelled during cooling-off period; nonce incremented so old sig cannot replay",
+    outcome: "PASS",
+    hash: d.rotationLifecycle?.adminCancel?.hash,
+    url: d.rotationLifecycle?.adminCancel?.url,
+  },
+  {
+    group: "Rotation lifecycle",
+    event: "Finalize rotation & pay with new key",
+    detail: `${d.rotationLifecycle?.postRotationPayWithNewKey?.amountCsusd ?? "900.00"} CSUSD paid after cooldown; old key now rejected`,
+    outcome: "PASS",
+    hash: d.rotationLifecycle?.postRotationPayWithNewKey?.hash,
+    url: d.rotationLifecycle?.postRotationPayWithNewKey?.url,
+  },
+  {
+    group: "Treasury setup",
+    event: "Deposit 100,000 CSUSD & enable bookkeeper",
+    detail: "Treasury funded and delegated bookkeeper role configured",
+    outcome: "PASS",
+    hash: s?.depositTreasury100kCsusd?.hash,
+    url: s?.depositTreasury100kCsusd?.url,
+  },
 ];
 
 export function ProofLedger() {
-  const [filter, setFilter] = useState<"all" | Category>("all");
-  const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const rows = useMemo(() => proofRows.filter(r =>
-    (filter === "all" ? r.category !== "setup" : r.category === filter) &&
-    (r.title + " " + r.detail + " " + (r.hash ?? "")).toLowerCase().includes(query.trim().toLowerCase())
-  ), [filter, query]);
-
-  const filters: { id: "all" | Category; label: string }[] = [
-    { id: "all", label: "Demo activity" },
-    { id: "payment", label: "Payments" },
-    { id: "refusal", label: "Refusals" },
-    { id: "rotation", label: "Rotations" },
-    { id: "setup", label: "Deployment setup" },
-  ];
-
-  function download() {
-    const blob = new Blob([JSON.stringify(evidence, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = "countersign-evidence.json"; a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  return <section id="proof" className="section">
-    <div className="section-head">
-      <div><span className="eyebrow">Public evidence</span><h2>Verified On-Chain Proof Ledger</h2></div>
-      <p>Recorded transactions from the live Stellar Testnet demonstration. Failed attack transactions are included as proof that the network rejected them.</p>
-    </div>
-    <div className="panel">
-      <div className="table-toolbar">
-        <div className="tabs" role="group" aria-label="Filter proof ledger">
-          {filters.map(f => <button key={f.id} className={filter === f.id ? "active" : ""} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>{f.label}</button>)}
+  return (
+    <section id="proof" className="section">
+      <div className="section-head">
+        <div>
+          <span className="eyebrow">On-chain verification</span>
+          <h2>Stellar Testnet Proof Ledger</h2>
         </div>
-        <input className="search" type="search" aria-label="Search transactions" placeholder="Search transactions..." value={query} onChange={e => setQuery(e.target.value)}/>
+        <p>Every settlement, Protocol 30 W... muxed contract payout, buyer PO cap refusal, and ML-DSA-44 rejection below is recorded on Stellar Testnet with a clickable Stellar Expert link.</p>
       </div>
-      <div className="table-scroll">
+
+      <div className="panel proof-panel">
         <table className="proof-table">
-          <thead><tr><th>Event</th><th>Result</th><th>Details</th><th>Stellar Expert</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Event</th>
+              <th>Verified detail</th>
+              <th>Outcome</th>
+              <th>Stellar Expert</th>
+            </tr>
+          </thead>
           <tbody>
-            {rows.map(r => <ProofRow key={r.id} row={r} expanded={expanded === r.id} toggle={() => setExpanded(expanded === r.id ? null : r.id)}/>)}
-            {rows.length === 0 && <tr><td colSpan={4} className="empty">No matching transactions.</td></tr>}
+            {proofRows.map((row) => (
+              <tr key={row.event}>
+                <td data-label="Category" className="proof-group">{row.group}</td>
+                <td data-label="Event"><strong>{row.event}</strong></td>
+                <td data-label="Detail">{row.detail}</td>
+                <td data-label="Outcome">
+                  <span className={"badge " + (row.outcome === "PASS" ? "green" : "red")}>
+                    {row.outcome}
+                  </span>
+                </td>
+                <td data-label="Stellar Expert">
+                  {row.hash && row.url ? (
+                    <Ext href={row.url} className="mono">
+                      {short(row.hash, 8, 6)}
+                    </Ext>
+                  ) : (
+                    <span className="muted">RPC simulation</span>
+                  )}
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
-      <div className="table-footer">
-        <span>{rows.length} entries / Recorded {dateTime(Math.floor(Date.parse(evidence.generatedAt) / 1000))}</span>
-        <button className="text-btn" onClick={download}>Download evidence.json</button>
-      </div>
-    </div>
-  </section>;
-}
-
-function ProofRow({ row, expanded, toggle }: { row: Row; expanded: boolean; toggle: () => void }) {
-  return <>
-    <tr className={expanded ? "expanded" : ""}>
-      <td><button className="row-toggle" aria-expanded={expanded} onClick={toggle}><span className="chevron">{expanded ? "v" : ">"}</span>{row.title}</button></td>
-      <td>{row.status === "success" ? <span className="badge green">Success</span> : row.status === "failed" ? <span className="badge red">Rejected on-chain</span> : <span className="badge amber">Rejected in simulation</span>}</td>
-      <td className={row.category === "refusal" ? "mono detail-cell" : "detail-cell"}>{row.detail}</td>
-      <td>{row.hash ? <Ext href={txUrl(row.hash)} className="mono">{short(row.hash, 8, 6)}</Ext> : <span className="muted">No transaction submitted</span>}</td>
-    </tr>
-    {expanded && <tr className="detail-row"><td colSpan={4}>
-      <div><strong>{row.title}</strong><p>{row.status === "failed" ? "This transaction was submitted to Stellar Testnet and recorded as FAILED. The attempted change did not take effect." : row.status === "simulated" ? "This refusal was verified by Soroban RPC simulation only. No transaction hash exists for this check." : "This transaction completed successfully on Stellar Testnet."}</p>
-      {row.hash && <CodeValue value={row.hash} full/>}</div>
-    </td></tr>}
-  </>;
+    </section>
+  );
 }
 
 export function Registry({ live, now }: { live: LiveState | null; now: number }) {
-  const [lookupSupplier, setLookupSupplier] = useState("acme_uk");
-  const [lookupId, setLookupId] = useState(evidence.demoRun.validInvoicePayment.invoiceId);
-  const [lookup, setLookup] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
-
-  async function lookupInvoice() {
-    setChecking(true); setLookup(null);
-    try {
-      const paid = await checkPaid(lookupSupplier, lookupId.trim());
-      setLookup(paid ? "Paid on-chain. Any further payment for this invoice ID will be rejected." : "No paid record found on-chain for this supplier and invoice ID.");
-    } catch (e) { setLookup("Lookup failed: " + message(e)); }
-    finally { setChecking(false); }
-  }
-
-  return <section id="suppliers" className="section">
-    <div className="section-head">
-      <div><span className="eyebrow">Live contract state</span><h2>Supplier Registry and Cooling-Off Controls</h2></div>
-      <p>Every payout change needs the supplier's current ML-DSA-44 signature and a waiting period during which the treasury admin can cancel it.</p>
-    </div>
-    {!live ? <div className="panel panel-body muted">Waiting for supplier data from Stellar Testnet.</div> : <div className="supplier-grid">
-      {live.suppliers.map(s => {
-        const p = live.pending[s.supplier_id];
-        const remaining = p ? Number(p.effective_at) - now / 1000 : 0;
-        return <article className="panel supplier" key={s.supplier_id}>
-          <div className="supplier-head">
-            <div className="avatar">{s.name.slice(0, 2).toUpperCase()}</div>
-            <div className="grow"><h3>{s.name}</h3><code className="muted">{s.supplier_id}</code></div>
-            <span className={"badge " + (s.active ? "green" : "red")}>{s.active ? "Active" : "Paused"}</span>
-          </div>
-          <dl className="details">
-            <div><dt>ML-DSA-44 public key</dt><dd><CodeValue value={live.fingerprints[s.supplier_id]}/><small>SHA-256 fingerprint / {s.pk.length.toLocaleString("en-GB")} bytes</small></dd></div>
-            <div><dt>Registered payout</dt><dd><CodeValue value={s.payout}/><small>{s.payout.startsWith("W") ? "Protocol 30 muxed contract" : s.payout.startsWith("M") ? "Muxed Stellar account" : "Stellar address"}</small></dd></div>
-            <div><dt>MuxedAddress ID</dt><dd><code>{String(s.muxed_id)}</code></dd></div>
-            <div><dt>Rotation nonce</dt><dd><code>{String(s.rotation_nonce)}</code></dd></div>
-            <div><dt>Cooling-off window</dt><dd><span className="inline"><Icon name="clock" size={14}/>{duration(Number(s.rotation_delay_secs))}</span>{Number(s.rotation_delay_secs) < 3600 && <small>Shortened for the live demo</small>}</dd></div>
-            <div><dt>Registered</dt><dd>{dateTime(s.registered_at)}</dd></div>
-          </dl>
-          <div className={"pending " + (p ? "has-pending" : "")}>
-            <strong>{p ? remaining > 0 ? "Rotation pending: " + duration(remaining) + " remaining" : "Rotation ready to finalize" : "No pending rotation"}</strong>
-            {p ? <>
-              <span>New payout <CodeValue value={p.new_payout}/></span>
-              <span>Muxed ID {String(p.new_muxed_id)} / nonce {String(p.nonce)}</span>
-              <span>Effective {dateTime(p.effective_at)}</span>
-            </> : <span>Payments continue to the registered payout address.</span>}
-          </div>
-        </article>;
-      })}
-    </div>}
-
-    <div className="lower-grid">
-      <div className="panel panel-body">
-        <h3>Separated treasury roles</h3>
-        <div className="role">
-          <div><strong>Treasury admin</strong><p>Registers suppliers, enables or removes bookkeepers, pauses suppliers, cancels pending rotations, and withdraws funds.</p></div>
-          {live && <Ext href={accountUrl(live.admin)} className="mono">{short(live.admin)}</Ext>}
+  return (
+    <section id="suppliers" className="section">
+      <div className="section-head">
+        <div>
+          <span className="eyebrow">Live contract state</span>
+          <h2>Registered Suppliers &amp; Roles</h2>
         </div>
-        <div className="role">
-          <div><strong>Delegated bookkeeper {live && <span className={"badge " + (live.bookkeeperEnabled ? "green" : "red")}>{live.bookkeeperEnabled ? "Enabled" : "Disabled"}</span>}</strong><p>Can submit supplier-signed invoices for payment. Cannot register suppliers, change payout details, cancel rotations, or withdraw treasury funds.</p></div>
-          <Ext href={accountUrl(BOOKKEEPER)} className="mono">{short(BOOKKEEPER)}</Ext>
-        </div>
-        <div className="role">
-          <div><strong>Supplier</strong><p>Signs invoices and rotation requests with ML-DSA-44. Anyone can relay a valid signed rotation or finalize it after cooling off; neither action bypasses the supplier signature.</p></div>
+        <p>
+          Read directly from the deployed CounterSign v2 contract. Protocol 30 muxed IDs (both M... accounts and W... Soroban vaults) identify each supplier's payout account for reconciliation, while invoice_id in InvoicePaid events identifies the specific invoice.
+        </p>
+      </div>
+
+      <div className="supplier-grid">
+        {live ? (
+          live.suppliers.map((sup) => {
+            const pending = live.pending[sup.supplier_id];
+            const isW = sup.payout.startsWith("W");
+            const remaining = pending
+              ? Math.max(0, Number(pending.effective_at) - Math.floor((now + live.clockOffset) / 1000))
+              : 0;
+            return (
+              <article key={sup.supplier_id} className="panel supplier-card">
+                <div className="panel-head">
+                  <div>
+                    <span className="eyebrow">{sup.supplier_id}</span>
+                    <h3>{sup.name}</h3>
+                  </div>
+                  <div className="badge-row">
+                    {isW && <span className="badge teal">W... Soroban Vault</span>}
+                    <span className={"badge " + (sup.active ? "green" : "red")}>
+                      {sup.active ? "Active" : "Paused"}
+                    </span>
+                  </div>
+                </div>
+                <div className="panel-body">
+                  <dl className="details">
+                    <div>
+                      <dt>Payout address</dt>
+                      <dd><CodeValue value={sup.payout} /></dd>
+                    </div>
+                    <div>
+                      <dt>Payment reference (muxed ID)</dt>
+                      <dd><code>{String(sup.muxed_id)}</code></dd>
+                    </div>
+                    <div>
+                      <dt>Rotation cooling-off</dt>
+                      <dd><strong>{duration(Number(sup.rotation_delay_secs))}</strong> (nonce {String(sup.rotation_nonce)})</dd>
+                    </div>
+                    {isW && (
+                      <div>
+                        <dt>Live Soroban Vault balance</dt>
+                        <dd>
+                          <strong>{money(live.vaultBalance)} CSUSD</strong>{" "}
+                          <Ext href={contractUrl(VAULT_CONTRACT)} className="mono">
+                            {short(VAULT_CONTRACT, 6, 4)}
+                          </Ext>
+                        </dd>
+                      </div>
+                    )}
+                    <div>
+                      <dt>Pending rotation</dt>
+                      <dd>
+                        {pending ? (
+                          <span className="text-red">
+                            Pending ({duration(remaining)} left, effective {dateTime(pending.effective_at)})
+                          </span>
+                        ) : (
+                          "None"
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </article>
+            );
+          })
+        ) : (
+          <div className="panel"><div className="panel-body"><p className="hint">Loading live supplier registry from Stellar Testnet...</p></div></div>
+        )}
+      </div>
+
+      <div className="panel roles-panel">
+        <div className="panel-body roles-grid">
+          <div className="role">
+            <div>
+              <span className="eyebrow">Treasury admin</span>
+              <strong>Approves PO caps, registers suppliers, cancels rotations, withdraws</strong>
+            </div>
+            <CodeValue value={ADMIN} />
+          </div>
+          <div className="role">
+            <div>
+              <span className="eyebrow">Delegated bookkeeper / AI payment agent</span>
+              <strong>
+                Can only call pay() on two-sided approved invoices ({live ? (live.bookkeeperEnabled ? "Enabled" : "Disabled") : "Checking..."})
+              </strong>
+            </div>
+            <CodeValue value={BOOKKEEPER} />
+          </div>
+          <div className="role">
+            <div>
+              <span className="eyebrow">CounterSign v2 contract</span>
+              <strong>Protocol 30 Soroban treasury</strong>
+            </div>
+            <Ext href={contractUrl(CONTRACT)} className="mono">
+              {short(CONTRACT, 10, 6)}
+            </Ext>
+          </div>
         </div>
       </div>
-      <div className="panel panel-body">
-        <h3>Invoice settlement status</h3>
-        <div className="invoice-list">
-          {live?.invoices.map(i => <div key={i.invoiceId}>
-            <div><code>{i.invoiceId}</code><small>{i.supplierId} / {Number(i.amount).toLocaleString("en-GB", { minimumFractionDigits: 2 })} CSUSD</small></div>
-            <span className={"badge " + (i.paid ? "green" : "neutral")}>{i.paid ? "Paid" : "Unpaid"}</span>
-          </div>)}
-          {!live && <p className="muted">Loading invoice status...</p>}
-        </div>
-        <form className="lookup" onSubmit={e => { e.preventDefault(); void lookupInvoice(); }}>
-          <label className="field"><span>Supplier</span><select value={lookupSupplier} onChange={e => setLookupSupplier(e.target.value)}>
-            {(live?.suppliers.map(s => s.supplier_id) ?? ["acme_uk", "north_fab"]).map(s => <option key={s}>{s}</option>)}
-          </select></label>
-          <label className="field grow"><span>Check another invoice ID</span><input className="mono" value={lookupId} onChange={e => setLookupId(e.target.value)} required/></label>
-          <button className="button" disabled={checking}>{checking ? "Checking..." : "Check"}</button>
-        </form>
-        {lookup && <p className="hint" role="status">{lookup}</p>}
-        <div className="muxed-note">
-          <strong>Protocol 30 reconciliation addresses</strong>
-          <p>The contract supports G..., M..., C..., and W... payout addresses. The two registered demo suppliers currently use M... accounts. A W... address attaches the same kind of reconciliation ID to a contract.</p>
-          <details><summary>Show an example W... encoding</summary><CodeValue value={encodeMuxedContract(CONTRACT, 1001n)} full/><small>Encoding example only, using the CounterSign contract ID. This is not a registered supplier payout.</small></details>
-          <p className="token-line">Settlement token: <Ext href={contractUrl(TOKEN)} className="mono">CSUSD {short(TOKEN)}</Ext></p>
-        </div>
-      </div>
-    </div>
-  </section>;
+    </section>
+  );
 }
 
-export const comparison: [string, string, string, string][] = [
-  ["Swapped payout address", "Partial", "Partial", "Stopped"],
-  ["Tampered invoice amount", "No", "No", "Stopped"],
-  ["Invoice replay", "No", "No", "Stopped"],
-  ["Compromised bookkeeper", "Partial", "Partial", "Limited"],
-  ["Unauthorized address change", "Partial", "No", "Stopped"],
-  ["Future quantum signature forgery", "No", "No", "Protected"],
+const comparison = [
+  ["Intercepted email swaps payout address", "Partial", "Partial", "Stopped"],
+  ["Supplier invoice exceeds buyer PO cap", "No", "No", "Stopped"],
+  ["Invoice amount inflated after signing", "No", "No", "Stopped"],
+  ["Duplicate or replayed invoice", "No", "No", "Stopped"],
+  ["Compromised bookkeeper or AI payment agent", "No", "No", "Capped by both sides"],
+  ["Fake 'new bank details' email", "No", "Partial", "Key + cooling-off"],
+  ["Future quantum forgery of supplier sigs", "No", "No", "Protected (ML-DSA-44)"],
 ];
 
 export function Why() {
-  return <section id="why" className="section">
-    <div className="section-head">
-      <div><span className="eyebrow">Why CounterSign</span><h2>Verify the invoice, not just the recipient</h2></div>
-      <p>An approved address does not prove that a supplier approved a particular amount or invoice. CounterSign binds all of those details to one supplier signature.</p>
-    </div>
-    <div className="panel table-scroll">
-      <table className="comparison">
-        <thead><tr><th>Threat</th><th>Static Allowlist</th><th>Payee-Name Check</th><th className="highlight">CounterSign</th></tr></thead>
-        <tbody>{comparison.map(row => <tr key={row[0]}>
-          <th scope="row">{row[0]}</th>
-          {row.slice(1).map((v, i) => <td key={i} className={i === 2 ? "highlight" : ""}><span className={"compare " + (v === "Stopped" || v === "Protected" ? "yes" : v === "No" ? "no" : "partial")}>{v === "Stopped" || v === "Protected" ? <Icon name="check" size={14}/> : null}{v}</span></td>)}
-        </tr>)}</tbody>
-      </table>
-    </div>
-    <p className="hint comparison-note">Partial means the control only helps in some cases. A compromised bookkeeper can still submit legitimate unpaid invoices, so CounterSign limits rather than eliminates that risk. Quantum protection applies to supplier invoice and rotation signatures.</p>
-    <div className="scope">
-      <Icon name="shield" size={22}/>
-      <div><h3>Honest scope</h3>
-        <ul>
-          <li>Outer Stellar network transaction signatures remain Ed25519. Native post-quantum accounts are planned for 2027.</li>
-          <li>Initial supplier key registration requires an out-of-band check to confirm the key belongs to the supplier.</li>
-          <li>CSUSD is a self-issued testnet demo token with no real value.</li>
-          <li>The demo supplier ML-DSA-44 keys are public, deterministic test fixtures, also published in the demo script. Production suppliers must keep their own private keys. This dashboard never submits transactions.</li>
-        </ul>
+  return (
+    <section id="why" className="section">
+      <div className="section-head">
+        <div>
+          <span className="eyebrow">Why CounterSign</span>
+          <h2>Require both sides on every payout</h2>
+        </div>
+        <p>Built for DAOs and crypto-native finance teams delegating payouts to bookkeepers or AI payment agents. A static allowlist cannot stop inflated amounts, missing PO approvals, or duplicate invoices.</p>
       </div>
-    </div>
-  </section>;
+
+      <div className="panel comparison-panel">
+        <table className="comparison">
+          <thead>
+            <tr>
+              <th>Threat</th>
+              <th>Static Allowlist</th>
+              <th>Payee-Name Check</th>
+              <th className="highlight">CounterSign v2</th>
+            </tr>
+          </thead>
+          <tbody>
+            {comparison.map((row) => (
+              <tr key={row[0]}>
+                <th scope="row" data-label="Threat">{row[0]}</th>
+                <td data-label="Static Allowlist">
+                  <span className={"compare " + (row[1] === "No" ? "no" : "partial")}>{row[1]}</span>
+                </td>
+                <td data-label="Payee-Name Check">
+                  <span className={"compare " + (row[2] === "No" ? "no" : "partial")}>{row[2]}</span>
+                </td>
+                <td data-label="CounterSign v2" className="highlight">
+                  <span className="compare yes">
+                    <Icon name="check" size={14} />
+                    {row[3]}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="scope">
+        <Icon name="shield" size={22} />
+        <div>
+          <h3>Honest scope</h3>
+          <ul>
+            <li>Outer Stellar network transaction signatures remain Ed25519. Native post-quantum accounts are planned for 2027.</li>
+            <li>Initial supplier key registration requires an out-of-band check to confirm the ML-DSA-44 public key belongs to the supplier.</li>
+            <li>CSUSD is a self-issued Stellar testnet demo token with zero real value.</li>
+            <li>The demo supplier ML-DSA-44 keys are public, deterministic test fixtures shared with the demo script. Production suppliers keep their own private keys. This dashboard never submits live transactions.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
 }

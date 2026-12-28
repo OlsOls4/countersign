@@ -1,11 +1,14 @@
 {
   "network": "testnet",
   "protocol": 30,
+  "version": "v2",
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "horizonUrl": "https://horizon-testnet.stellar.org",
-  "deployedAt": "2026-12-28T15:26:02.248Z",
-  "countersignContractId": "CDUDQ2ELMWRYUQ464U2DCA4DZNY3ZDTLGJBE6I3ZKMNEKISQMQMMFEFC",
-  "countersignContractUrl": "https://stellar.expert/explorer/testnet/contract/CDUDQ2ELMWRYUQ464U2DCA4DZNY3ZDTLGJBE6I3ZKMNEKISQMQMMFEFC",
+  "deployedAt": "2026-12-28T15:45:08.350Z",
+  "countersignContractId": "CCKLTLYFRMXGJYDIKCHHGWZF7UQ2JRU4PLC7FQDUDP4H4NVEPO4XAVCQ",
+  "countersignContractUrl": "https://stellar.expert/explorer/testnet/contract/CCKLTLYFRMXGJYDIKCHHGWZF7UQ2JRU4PLC7FQDUDP4H4NVEPO4XAVCQ",
+  "supplierVaultContractId": "CBRHPF27MSOFDZPEB32ETMCH6ZBEKECSPG5IHZTD23JE633TGFSULT36",
+  "supplierVaultContractUrl": "https://stellar.expert/explorer/testnet/contract/CBRHPF27MSOFDZPEB32ETMCH6ZBEKECSPG5IHZTD23JE633TGFSULT36",
   "csusdTokenContractId": "CDROJ5LVZFHK4W34JWLT52NSIKGWWDTSF6QFGYO6ULIAK6OSX7WK53AH",
   "csusdTokenContractUrl": "https://stellar.expert/explorer/testnet/contract/CDROJ5LVZFHK4W34JWLT52NSIKGWWDTSF6QFGYO6ULIAK6OSX7WK53AH",
   "csusdAssetCode": "CSUSD",
@@ -19,16 +22,16 @@
   },
   "setupTransactions": {
     "mintCsusdToAdmin": {
-      "hash": "8762f9e7c023348685117e6a9fb678f329b6e8cd3f884896ed8caa85f521abfe",
-      "url": "https://stellar.expert/explorer/testnet/tx/8762f9e7c023348685117e6a9fb678f329b6e8cd3f884896ed8caa85f521abfe"
+      "hash": "33af4f38ce9af1e285c2352858d8b303a7ff9d54d15d5608c2af8ad4efb64eee",
+      "url": "https://stellar.expert/explorer/testnet/tx/33af4f38ce9af1e285c2352858d8b303a7ff9d54d15d5608c2af8ad4efb64eee"
     },
     "enableBookkeeper": {
-      "hash": "1473b9609824d9eb8e8e30a19085eecec4dfb932fd3966963c62db6dd69dc0c7",
-      "url": "https://stellar.expert/explorer/testnet/tx/1473b9609824d9eb8e8e30a19085eecec4dfb932fd3966963c62db6dd69dc0c7"
+      "hash": "22d35ffe4f5dfbcddde43d9c697bd35f6778511d469c3199f044f60c1db943a5",
+      "url": "https://stellar.expert/explorer/testnet/tx/22d35ffe4f5dfbcddde43d9c697bd35f6778511d469c3199f044f60c1db943a5"
     },
     "depositTreasury100kCsusd": {
-      "hash": "82b2369c0cb56a54b44907f20c6e04cb250bdba274af96cb2fd91fbfafbc2b98",
-      "url": "https://stellar.expert/explorer/testnet/tx/82b2369c0cb56a54b44907f20c6e04cb250bdba274af96cb2fd91fbfafbc2b98"
+      "hash": "46225f22b7bd3faacafe356dbef469dd747d6a8adf7daf75054ff60fbbd2abc4",
+      "url": "https://stellar.expert/explorer/testnet/tx/46225f22b7bd3faacafe356dbef469dd747d6a8adf7daf75054ff60fbbd2abc4"
     }
   }
 }
