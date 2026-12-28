@@ -1,0 +1,153 @@
+{
+  "project": "CounterSign",
+  "network": "Stellar Testnet (Protocol 30)",
+  "generatedAt": "2026-12-28T15:26:56.525Z",
+  "contracts": {
+    "countersign": {
+      "id": "CDUDQ2ELMWRYUQ464U2DCA4DZNY3ZDTLGJBE6I3ZKMNEKISQMQMMFEFC",
+      "url": "https://stellar.expert/explorer/testnet/contract/CDUDQ2ELMWRYUQ464U2DCA4DZNY3ZDTLGJBE6I3ZKMNEKISQMQMMFEFC"
+    },
+    "csusdToken": {
+      "id": "CDROJ5LVZFHK4W34JWLT52NSIKGWWDTSF6QFGYO6ULIAK6OSX7WK53AH",
+      "url": "https://stellar.expert/explorer/testnet/contract/CDROJ5LVZFHK4W34JWLT52NSIKGWWDTSF6QFGYO6ULIAK6OSX7WK53AH",
+      "assetCode": "CSUSD",
+      "note": "Self-issued Stellar testnet demo stablecoin (zero real value)"
+    }
+  },
+  "setupTransactions": {
+    "mintCsusdToAdmin": {
+      "hash": "8762f9e7c023348685117e6a9fb678f329b6e8cd3f884896ed8caa85f521abfe",
+      "url": "https://stellar.expert/explorer/testnet/tx/8762f9e7c023348685117e6a9fb678f329b6e8cd3f884896ed8caa85f521abfe"
+    },
+    "enableBookkeeper": {
+      "hash": "1473b9609824d9eb8e8e30a19085eecec4dfb932fd3966963c62db6dd69dc0c7",
+      "url": "https://stellar.expert/explorer/testnet/tx/1473b9609824d9eb8e8e30a19085eecec4dfb932fd3966963c62db6dd69dc0c7"
+    },
+    "depositTreasury100kCsusd": {
+      "hash": "82b2369c0cb56a54b44907f20c6e04cb250bdba274af96cb2fd91fbfafbc2b98",
+      "url": "https://stellar.expert/explorer/testnet/tx/82b2369c0cb56a54b44907f20c6e04cb250bdba274af96cb2fd91fbfafbc2b98"
+    }
+  },
+  "demoRun": {
+    "registerSupplier": {
+      "supplierId": "acme_uk",
+      "payoutMuxed": "MBERDECRPUDORP3AHOXQP43MO4E7YEYOGFV2GBPEHTHOB7TSMMHP4AAAAAAAAAAD5FRHO",
+      "muxedId": "1001",
+      "cooldownSecs": 15,
+      "hash": "548bf4d522d6e95d78afdd50105b6fc64defe3d7ace7e1163c72c7d621556079",
+      "url": "https://stellar.expert/explorer/testnet/tx/548bf4d522d6e95d78afdd50105b6fc64defe3d7ace7e1163c72c7d621556079"
+    },
+    "registerShowcaseSupplier": {
+      "supplierId": "north_fab",
+      "payoutMuxed": "MBERDECRPUDORP3AHOXQP43MO4E7YEYOGFV2GBPEHTHOB7TSMMHP4AAAAAAAAAALXN6II",
+      "muxedId": "3003",
+      "cooldownSecs": 86400,
+      "hash": "e63b0395a0eb4e065ff825df16bda9d060a992b61f6311525923904d606006b8",
+      "url": "https://stellar.expert/explorer/testnet/tx/e63b0395a0eb4e065ff825df16bda9d060a992b61f6311525923904d606006b8"
+    },
+    "validInvoicePayment": {
+      "callerRole": "bookkeeper",
+      "invoiceId": "INV-2026-16512-01",
+      "amountCsusd": "2500.00",
+      "recipientMuxed": "MBERDECRPUDORP3AHOXQP43MO4E7YEYOGFV2GBPEHTHOB7TSMMHP4AAAAAAAAAAD5FRHO",
+      "muxedId": "1001",
+      "isInvoicePaid": true,
+      "treasuryBalanceAfterCsusd": "97500.00",
+      "hash": "ab9eebab4d255bcb25cd07c0e2cb3f1151163e4f40d377fed2d55e76b9e50442",
+      "url": "https://stellar.expert/explorer/testnet/tx/ab9eebab4d255bcb25cd07c0e2cb3f1151163e4f40d377fed2d55e76b9e50442",
+      "cpuInstructions": 3099918,
+      "minResourceFeeStroops": 56232,
+      "feeChargedStroops": 46887,
+      "feeChargedXlm": "0.0046887"
+    },
+    "tamperedRecipientRefusal": {
+      "rejected": true,
+      "errorCode": "Error(Crypto, InvalidInput)",
+      "rpcError": "HostError: Error(Crypto, InvalidInput)",
+      "onChainFailedTx": {
+        "hash": "adfbef94b69afae48ca96ef99d3d6c37bae5939ae203856bc892f237ae7dde5e",
+        "status": "FAILED",
+        "url": "https://stellar.expert/explorer/testnet/tx/adfbef94b69afae48ca96ef99d3d6c37bae5939ae203856bc892f237ae7dde5e"
+      }
+    },
+    "tamperedAmountRefusal": {
+      "rejected": true,
+      "errorCode": "Error(Crypto, InvalidInput)",
+      "rpcError": "HostError: Error(Crypto, InvalidInput)",
+      "onChainFailedTx": {
+        "hash": "a8a9bb92f3a89a13830fddc9ba036d3c62261e666175846f5b08dc003a254516",
+        "status": "FAILED",
+        "url": "https://stellar.expert/explorer/testnet/tx/a8a9bb92f3a89a13830fddc9ba036d3c62261e666175846f5b08dc003a254516"
+      }
+    },
+    "replayedInvoiceRefusal": {
+      "rejected": true,
+      "errorCode": "Error(Contract, #8: InvoiceAlreadyPaid)",
+      "rpcError": "HostError: Error(Contract, #8)",
+      "onChainFailedTx": {
+        "hash": "de54f5429b3d4546d5612c24e9ead5585bf8ad069cfdef541cf753e6b17978d8",
+        "status": "FAILED",
+        "url": "https://stellar.expert/explorer/testnet/tx/de54f5429b3d4546d5612c24e9ead5585bf8ad069cfdef541cf753e6b17978d8"
+      }
+    },
+    "forgedRotationRefusal": {
+      "rejected": true,
+      "errorCode": "Error(Crypto, InvalidInput)",
+      "rpcError": "HostError: Error(Crypto, InvalidInput)",
+      "onChainFailedTx": {
+        "hash": "e43479e50625ed4ed7d32d82083860822244b886f3bde89a7185b4ffcbc30c47",
+        "status": "FAILED",
+        "url": "https://stellar.expert/explorer/testnet/tx/e43479e50625ed4ed7d32d82083860822244b886f3bde89a7185b4ffcbc30c47"
+      }
+    },
+    "rotationLifecycle": {
+      "context": "countersign/rotation/v1",
+      "proposeNonce0": {
+        "hash": "bcf877e00baabec566ad4fe342b206914f48b8669a0b22333fb10cee6ee24dba",
+        "url": "https://stellar.expert/explorer/testnet/tx/bcf877e00baabec566ad4fe342b206914f48b8669a0b22333fb10cee6ee24dba"
+      },
+      "earlyFinalizeBlocked": {
+        "rejected": true,
+        "errorCode": "Error(Contract, #15: CooldownActive)"
+      },
+      "adminCancel": {
+        "hash": "7b795ef37b821a2ae3cfc7c6a2633c746ff2dc65bb89e5d08f2d378fa7954cd5",
+        "url": "https://stellar.expert/explorer/testnet/tx/7b795ef37b821a2ae3cfc7c6a2633c746ff2dc65bb89e5d08f2d378fa7954cd5"
+      },
+      "proposeNonce1": {
+        "hash": "3248a6dcaefb7af64455da83ece4effb3beeefb179e49a22a72e5c57572cc417",
+        "url": "https://stellar.expert/explorer/testnet/tx/3248a6dcaefb7af64455da83ece4effb3beeefb179e49a22a72e5c57572cc417"
+      },
+      "finalizeAfterCooldown": {
+        "hash": "09a8e233d7a2017b7275f840cc307cc1cc98f99b7c89e7ddf1c71e35647e385f",
+        "url": "https://stellar.expert/explorer/testnet/tx/09a8e233d7a2017b7275f840cc307cc1cc98f99b7c89e7ddf1c71e35647e385f"
+      },
+      "postRotationPayWithNewKey": {
+        "invoiceId": "INV-2026-16512-02",
+        "amountCsusd": "900.00",
+        "newRecipientMuxed": "MAKBLA4XQSLP75YZGXXBTXKF2S55K762UB7FZ35HMLAY4QOD74XFIAAAAAAAAAAH2LXOC",
+        "newMuxedId": "2002",
+        "hash": "2096ecb2f05489237fda2c06b18c3662af271b5c6e603ce5f8a4cc8af8e28f02",
+        "url": "https://stellar.expert/explorer/testnet/tx/2096ecb2f05489237fda2c06b18c3662af271b5c6e603ce5f8a4cc8af8e28f02",
+        "cpuInstructions": 3099918,
+        "feeChargedXlm": "0.0046929"
+      },
+      "oldKeyRejectedAfterRotation": {
+        "rejected": true,
+        "errorCode": "Error(Crypto, InvalidInput)"
+      }
+    }
+  },
+  "metrics": {
+    "mlDsa44Pay": {
+      "cpuInstructions": 3099918,
+      "cpuBudgetPercent": 3.1,
+      "minResourceFeeStroops": 56232,
+      "feeChargedStroops": 46887,
+      "feeChargedXlm": "0.0046887",
+      "signatureBytes": 2420,
+      "publicKeyBytes": 1312,
+      "context": "countersign/invoice/v1"
+    }
+  }
+}

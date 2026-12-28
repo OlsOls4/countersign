@@ -1,0 +1,34 @@
+{
+  "network": "testnet",
+  "protocol": 30,
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "horizonUrl": "https://horizon-testnet.stellar.org",
+  "deployedAt": "2026-12-28T15:26:02.248Z",
+  "countersignContractId": "CDUDQ2ELMWRYUQ464U2DCA4DZNY3ZDTLGJBE6I3ZKMNEKISQMQMMFEFC",
+  "countersignContractUrl": "https://stellar.expert/explorer/testnet/contract/CDUDQ2ELMWRYUQ464U2DCA4DZNY3ZDTLGJBE6I3ZKMNEKISQMQMMFEFC",
+  "csusdTokenContractId": "CDROJ5LVZFHK4W34JWLT52NSIKGWWDTSF6QFGYO6ULIAK6OSX7WK53AH",
+  "csusdTokenContractUrl": "https://stellar.expert/explorer/testnet/contract/CDROJ5LVZFHK4W34JWLT52NSIKGWWDTSF6QFGYO6ULIAK6OSX7WK53AH",
+  "csusdAssetCode": "CSUSD",
+  "csusdAssetNote": "Self-issued Stellar testnet demo stablecoin (zero real value)",
+  "csusdIssuer": "GAQIP45WYEOZZBCJGXAA7Z2QN5XL4HMLFHNJZ4W6CPM3V3MS42QDKEII",
+  "accounts": {
+    "admin": "GCWQ5GRC7R23GGMJGGCJWJGPUK4AIZTRD2MMEDI4VIB5UYKOXO7W53VF",
+    "bookkeeper": "GD7HALDYVUP3XREDEYKVVCFOBWUGR5SDMO7DEFJVISGC4D4JYZCNCWK7",
+    "supplier1": "GBERDECRPUDORP3AHOXQP43MO4E7YEYOGFV2GBPEHTHOB7TSMMHP5IYK",
+    "supplier2": "GAKBLA4XQSLP75YZGXXBTXKF2S55K762UB7FZ35HMLAY4QOD74XFI2GR"
+  },
+  "setupTransactions": {
+    "mintCsusdToAdmin": {
+      "hash": "8762f9e7c023348685117e6a9fb678f329b6e8cd3f884896ed8caa85f521abfe",
+      "url": "https://stellar.expert/explorer/testnet/tx/8762f9e7c023348685117e6a9fb678f329b6e8cd3f884896ed8caa85f521abfe"
+    },
+    "enableBookkeeper": {
+      "hash": "1473b9609824d9eb8e8e30a19085eecec4dfb932fd3966963c62db6dd69dc0c7",
+      "url": "https://stellar.expert/explorer/testnet/tx/1473b9609824d9eb8e8e30a19085eecec4dfb932fd3966963c62db6dd69dc0c7"
+    },
+    "depositTreasury100kCsusd": {
+      "hash": "82b2369c0cb56a54b44907f20c6e04cb250bdba274af96cb2fd91fbfafbc2b98",
+      "url": "https://stellar.expert/explorer/testnet/tx/82b2369c0cb56a54b44907f20c6e04cb250bdba274af96cb2fd91fbfafbc2b98"
+    }
+  }
+}
