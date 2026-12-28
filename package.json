@@ -1,0 +1,21 @@
+{
+  "name": "countersign-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "demo": "node scripts/demo-testnet.mjs",
+    "build:core": "npm --workspace=@countersign/core run build",
+    "test:contract": "cargo test --manifest-path contracts/countersign/Cargo.toml"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.8.1",
+    "@stellar/stellar-sdk": "17.4.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Rust / Soroban build outputs
+target/
+*.wasm
+
+# Frontend / package builds
+dist/
+build/
+.vite/
+
+# Environment and secret keys (NEVER commit)
+.env
+.env.*
+*.secret
+*.key
+*.pem
+keys/
+.stellar/
+
+# OS / editor files
+.DS_Store
+*.log
+test_snapshots/
