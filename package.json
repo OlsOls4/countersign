@@ -4,12 +4,16 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/*"
   ],
   "scripts": {
     "demo": "node scripts/demo-testnet.mjs",
     "build:core": "npm --workspace=@countersign/core run build",
-    "test:contract": "cargo test --manifest-path contracts/countersign/Cargo.toml"
+    "test:contract": "cargo test --manifest-path contracts/countersign/Cargo.toml",
+    "dev": "npm run build:core && npm --workspace=@countersign/web run dev",
+    "build": "npm run build:core && npm --workspace=@countersign/web run build",
+    "preview": "npm --workspace=@countersign/web run preview"
   },
   "dependencies": {
     "@noble/post-quantum": "0.8.1",
