@@ -26,3 +26,6 @@ test_snapshots/
 
 # Public environment template (contains no secrets)
 !.env.example
+
+# Local demo video and recording artifacts
+demo-artifacts/
