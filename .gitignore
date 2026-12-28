@@ -23,3 +23,6 @@ keys/
 .DS_Store
 *.log
 test_snapshots/
+
+# Public environment template (contains no secrets)
+!.env.example
